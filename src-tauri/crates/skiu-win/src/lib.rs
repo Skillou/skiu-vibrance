@@ -14,6 +14,8 @@ mod icon;
 #[cfg(any(windows, skiu_typecheck))]
 mod nvapi;
 #[cfg(any(windows, skiu_typecheck))]
+mod session;
+#[cfg(any(windows, skiu_typecheck))]
 mod winsys;
 
 /// Pilote vide : utilise quand aucune carte NVIDIA n'est exploitable.
@@ -56,19 +58,37 @@ impl Sys for NullSys {
 
 #[cfg(any(windows, skiu_typecheck))]
 pub fn platform() -> (Box<dyn Dvc>, Box<dyn Sys>) {
-    let dvc: Box<dyn Dvc> = match nvapi::Nvapi::load() {
-        Ok(n) => Box::new(n),
-        Err(e) => Box::new(NullDvc::new(e)),
-    };
-    (dvc, Box::new(winsys::WinSys))
+    (load_dvc(), Box::new(winsys::WinSys))
 }
 
 #[cfg(not(any(windows, skiu_typecheck)))]
 pub fn platform() -> (Box<dyn Dvc>, Box<dyn Sys>) {
-    (
-        Box::new(NullDvc::new("Windows et une carte NVIDIA sont requis")),
-        Box::new(NullSys),
-    )
+    (load_dvc(), Box::new(NullSys))
+}
+
+/// Charge le pilote NVIDIA (ou un pilote vide expliquant pourquoi c'est impossible).
+/// Sert aussi a le recharger apres une mise a jour du pilote.
+pub fn load_dvc() -> Box<dyn Dvc> {
+    #[cfg(any(windows, skiu_typecheck))]
+    {
+        match nvapi::Nvapi::load() {
+            Ok(n) => Box::new(n),
+            Err(e) => Box::new(NullDvc::new(e)),
+        }
+    }
+    #[cfg(not(any(windows, skiu_typecheck)))]
+    {
+        Box::new(NullDvc::new("Windows et une carte NVIDIA sont requis"))
+    }
+}
+
+/// Appelle `f` quand Windows ferme la session (deconnexion, redemarrage, arret) :
+/// dans ce cas, la fermeture normale de l'application n'a pas toujours lieu.
+pub fn on_session_end(f: impl Fn() + Send + Sync + 'static) {
+    #[cfg(any(windows, skiu_typecheck))]
+    session::watch(f);
+    #[cfg(not(any(windows, skiu_typecheck)))]
+    let _ = f;
 }
 
 /// Icone d'un executable sous forme de `data:image/png;base64,...`, prete pour une balise `<img>`.

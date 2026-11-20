@@ -1,4 +1,4 @@
-import { Eye, Gamepad2, Monitor, PauseCircle, Sparkles, TriangleAlert } from "lucide-react";
+import { Eye, Gamepad2, Monitor, PauseCircle, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
 import { AppIcon } from "../components/AppIcon";
 import { VFader } from "../components/VFader";
 import type { GpuInfo, Patch, Runtime, Settings } from "../types";
@@ -9,9 +9,10 @@ interface Props {
   runtime: Runtime;
   patch: Patch;
   preview: (on: boolean) => void;
+  retryGpu: () => void;
 }
 
-export function VibrancePage({ settings, gpu, runtime, patch, preview }: Props) {
+export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu }: Props) {
   const inGame = !!runtime.activeGameName && !settings.paused;
   const activeGame = settings.games.find((g) => g.id === runtime.activeGameId);
   const status = settings.paused
@@ -39,8 +40,11 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview }: Props) 
           <TriangleAlert size={18} />
           <div>
             <strong>Carte NVIDIA non détectée</strong>
-            <p>{gpu.error ?? "Aucun pilote NVIDIA compatible n'a répondu."}</p>
+            <p>{gpu.error ?? "Aucun pilote NVIDIA compatible n'a répondu."} Nouvelle tentative automatique en arrière-plan.</p>
           </div>
+          <button className="btn notice-btn" onClick={retryGpu}>
+            <RefreshCw size={15} /> Réessayer
+          </button>
         </div>
       )}
 

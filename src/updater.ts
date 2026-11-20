@@ -1,7 +1,7 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isTauri } from "./api";
+import { api, isTauri } from "./api";
 
 export type UpdateStatus = "idle" | "checking" | "upToDate" | "available" | "downloading" | "installing" | "error";
 
@@ -83,7 +83,7 @@ export function useUpdater(auto: boolean) {
       }
       let total = 0;
       let done = 0;
-      await update.downloadAndInstall((ev) => {
+      await update.download((ev) => {
         if (ev.event === "Started") {
           total = ev.data.contentLength ?? 0;
           setState((s) => ({ ...s, progress: total ? 0 : null }));
@@ -94,6 +94,15 @@ export function useUpdater(auto: boolean) {
           setState((s) => ({ ...s, status: "installing", progress: 1 }));
         }
       });
+      // L'installateur ferme l'application sans lui laisser le temps de remettre le
+      // niveau Bureau : on le fait avant de le lancer (et on reprend s'il échoue).
+      await api.prepareUpdate(true).catch(() => undefined);
+      try {
+        await update.install();
+      } catch (e) {
+        await api.prepareUpdate(false).catch(() => undefined);
+        throw e;
+      }
       // Sous Windows l'installateur ferme l'application lui-même ; ailleurs on relance.
       await relaunch();
     } catch (e) {

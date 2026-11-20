@@ -95,6 +95,9 @@ p { color: var(--text2); line-height: 1.45; }
 .notice { display: flex; gap: 12px; padding: 14px 16px; border-radius: 16px; align-items: flex-start; }
 .notice.warn { background: rgba(255,159,10,.14); color: var(--warn); }
 .notice strong { color: var(--text); } .notice p { font-size: 13px; }
+.notice > div { flex: 1; }
+.notice-btn { align-self: center; padding: 8px 14px; color: var(--text); }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Hero */
 .hero { display: flex; align-items: center; gap: 18px; padding: 18px 22px; transition: box-shadow .3s; }

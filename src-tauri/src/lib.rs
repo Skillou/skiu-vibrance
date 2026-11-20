@@ -1,3 +1,5 @@
+mod journal;
+
 use std::{
     path::PathBuf,
     sync::{
@@ -8,7 +10,9 @@ use std::{
 };
 
 use serde::Serialize;
-use skiu_core::{load_settings, save_settings, Engine, GpuInfo, Runtime, Settings, WindowInfo};
+use skiu_core::{
+    load_settings, save_settings, Engine, GpuInfo, Runtime, Scope, Settings, WindowInfo,
+};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -45,12 +49,14 @@ impl Shared {
         match result {
             Ok(()) => {
                 if self.save_failing.swap(false, Ordering::Relaxed) {
+                    journal::write("Reglages de nouveau enregistres");
                     let _ = app.emit("save-error", None::<String>);
                 }
             }
             Err(e) => {
                 self.lock().save_failed(Instant::now());
                 if !self.save_failing.swap(true, Ordering::Relaxed) {
+                    journal::write(format!("Echec d'enregistrement des reglages : {e}"));
                     let _ = app.emit("save-error", Some(e.to_string()));
                 }
             }
@@ -62,10 +68,27 @@ impl Shared {
 #[serde(rename_all = "camelCase")]
 struct StateDto {
     settings: Settings,
+    /// Revision des modifications faites par le moteur (voir `update_settings`).
+    rev: u64,
     gpu: GpuInfo,
     runtime: Runtime,
     autostart: bool,
     version: String,
+}
+
+/// Reglages modifies par le moteur, avec leur revision.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SettingsEvent {
+    settings: Settings,
+    rev: u64,
+}
+
+fn settings_event(e: &Engine) -> SettingsEvent {
+    SettingsEvent {
+        settings: e.settings().clone(),
+        rev: e.rev(),
+    }
 }
 
 #[derive(Serialize)]
@@ -102,6 +125,12 @@ fn refresh_tray(app: &AppHandle, runtime: &Runtime, paused: bool) {
     }
 }
 
+fn set_pause_check(shared: &Shared, paused: bool) {
+    if let Some(item) = shared.pause_item.lock().ok().and_then(|g| g.clone()) {
+        let _ = item.set_checked(paused);
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -110,23 +139,59 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-/// Applique de nouveaux reglages ; `notify` previent aussi l'interface (cas du menu de la zone de notification).
-fn apply_settings(app: &AppHandle, shared: &Shared, settings: Settings, notify: bool) -> Runtime {
-    let paused = settings.paused;
-    let (runtime, current) = {
-        let mut e = shared.lock();
-        let rt = e.update_settings(settings, Instant::now());
-        (rt, e.settings().clone())
-    };
-    if let Some(item) = shared.pause_item.lock().ok().and_then(|g| g.clone()) {
-        let _ = item.set_checked(paused);
+/// Decharge puis recharge le pilote NVIDIA. Renvoie ses nouvelles informations si elles ont change.
+fn reload_driver(e: &mut Engine, now: Instant) -> Option<GpuInfo> {
+    if e.gpu().available {
+        journal::write("Erreurs persistantes du pilote : rechargement");
     }
-    refresh_tray(app, &runtime, paused);
-    if notify {
-        let _ = app.emit("settings", &current);
-        let _ = app.emit("runtime", &runtime);
+    let changed = e.reload_driver(skiu_win::load_dvc, now);
+    let info = e.gpu();
+    if changed {
+        journal::write(if info.available {
+            format!("Pilote connecte : {} ({})", info.name, info.api)
+        } else {
+            format!(
+                "Pilote indisponible : {}",
+                info.error.as_deref().unwrap_or("raison inconnue")
+            )
+        });
     }
-    runtime
+    changed.then_some(info)
+}
+
+/// Journalise les changements notables d'etat (jeu detecte, erreur pilote).
+fn log_transition(prev: &Runtime, rt: &Runtime) {
+    if prev.active_game_name != rt.active_game_name {
+        let level = rt
+            .applied_percent
+            .map(|p| format!(" ({p} %)"))
+            .unwrap_or_default();
+        journal::write(match &rt.active_game_name {
+            Some(name) => format!("Jeu detecte : {name}{level}"),
+            None => format!("Retour au bureau{level}"),
+        });
+    }
+    if prev.error != rt.error {
+        match &rt.error {
+            Some(err) => journal::write(format!("Erreur pilote : {err}")),
+            None => journal::write("Pilote de nouveau operationnel"),
+        }
+    }
+}
+
+/// Fermeture de l'application ou de la session Windows : enregistre et remet le niveau bureau.
+fn shutdown(app: &AppHandle, shared: &Shared, why: &str) {
+    journal::write(why);
+    let pending = shared.lock().flush();
+    if let Some(s) = pending {
+        shared.save(app, &s);
+    }
+    let mut e = shared.lock();
+    if e.settings().restore_on_exit {
+        // Plus de bascule vers un jeu entre la restauration et la fin du processus.
+        e.set_suspended(true, Instant::now());
+    }
+    e.restore();
 }
 
 #[tauri::command]
@@ -136,6 +201,7 @@ fn get_state(app: AppHandle, shared: State<'_, Arc<Shared>>) -> StateDto {
     let e = shared.lock();
     StateDto {
         settings: e.settings().clone(),
+        rev: e.rev(),
         gpu: e.gpu(),
         runtime: e.runtime().clone(),
         autostart,
@@ -143,9 +209,23 @@ fn get_state(app: AppHandle, shared: State<'_, Arc<Shared>>) -> StateDto {
     }
 }
 
+/// `rev` : derniere revision du moteur connue de l'interface. Une copie anterieure a une
+/// pause decidee depuis la zone de notification ne l'annule pas.
 #[tauri::command]
-fn update_settings(app: AppHandle, shared: State<'_, Arc<Shared>>, settings: Settings) -> Runtime {
-    apply_settings(&app, &shared, settings, false)
+fn update_settings(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    settings: Settings,
+    rev: u64,
+) -> Runtime {
+    let (runtime, paused) = {
+        let mut e = shared.lock();
+        let rt = e.update_settings_seen(settings, rev, Instant::now());
+        (rt, e.settings().paused)
+    };
+    set_pause_check(&shared, paused);
+    refresh_tray(&app, &runtime, paused);
+    runtime
 }
 
 #[tauri::command]
@@ -156,6 +236,159 @@ fn set_preview(app: AppHandle, shared: State<'_, Arc<Shared>>, on: bool) -> Runt
     };
     refresh_tray(&app, &runtime, paused);
     runtime
+}
+
+/// Nouvelle tentative de connexion au pilote, demandee depuis l'interface.
+#[tauri::command]
+fn retry_gpu(app: AppHandle, shared: State<'_, Arc<Shared>>) -> GpuInfo {
+    journal::write("Nouvelle tentative de connexion au pilote (manuelle)");
+    let (info, changes, runtime, paused) = {
+        let mut e = shared.lock();
+        reload_driver(&mut e, Instant::now());
+        let changes = e.take_engine_changes().then(|| settings_event(&e));
+        (e.gpu(), changes, e.runtime().clone(), e.settings().paused)
+    };
+    if let Some(ev) = changes {
+        let _ = app.emit("settings", ev);
+    }
+    let _ = app.emit("runtime", &runtime);
+    refresh_tray(&app, &runtime, paused);
+    info
+}
+
+/// Une mise a jour va etre installee (`on`) ou son installation a echoue (`!on`).
+/// L'installateur ferme l'application sans lui laisser le temps de restaurer le
+/// niveau bureau : on l'applique avant, et on enregistre les reglages.
+#[tauri::command]
+fn prepare_update(app: AppHandle, shared: State<'_, Arc<Shared>>, on: bool) -> Runtime {
+    let (runtime, pending, paused) = {
+        let mut e = shared.lock();
+        let rt = e.set_suspended(on, Instant::now());
+        let pending = if on { e.flush() } else { None };
+        (rt, pending, e.settings().paused)
+    };
+    if let Some(s) = pending {
+        shared.save(&app, &s);
+    }
+    journal::write(if on {
+        "Installation d'une mise a jour : niveau bureau applique"
+    } else {
+        "Installation interrompue : bascule automatique reprise"
+    });
+    refresh_tray(&app, &runtime, paused);
+    runtime
+}
+
+/// Rapport a copier pour demander de l'aide : version, pilote, ecrans, reglages, journal.
+#[tauri::command]
+fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
+    let (gpu, levels, settings, runtime) = {
+        let mut e = shared.lock();
+        (
+            e.gpu(),
+            e.display_levels(),
+            e.settings().clone(),
+            e.runtime().clone(),
+        )
+    };
+    let yes = |b: bool| if b { "oui" } else { "non" };
+    let mut out = vec![format!(
+        "Skiu Vibrance {} ({} {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )];
+    if gpu.available {
+        out.push(format!(
+            "Carte : {} · {} · plage {}–{} % · défaut {} %",
+            gpu.name, gpu.api, gpu.min_percent, gpu.max_percent, gpu.default_percent
+        ));
+    } else {
+        out.push(format!(
+            "Pilote indisponible : {}",
+            gpu.error.as_deref().unwrap_or("raison inconnue")
+        ));
+    }
+    let levels: Vec<String> = levels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match l {
+            Ok(p) => format!("écran {} = {p} %", i + 1),
+            Err(err) => format!("écran {} = erreur ({err})", i + 1),
+        })
+        .collect();
+    out.push(format!(
+        "Niveaux lus : {}",
+        if levels.is_empty() {
+            "aucun écran".to_string()
+        } else {
+            levels.join(", ")
+        }
+    ));
+    let enabled = settings.games.iter().filter(|g| g.enabled).count();
+    out.push(format!(
+        "Réglages : bureau {} %, jeu {} %, écrans {}, pause {}, restaurer {}, {} jeu(x) dont {} actif(s)",
+        settings.desktop,
+        settings.game_default,
+        match settings.scope {
+            Scope::All => "tous",
+            Scope::GameMonitor => "écran du jeu",
+        },
+        yes(settings.paused),
+        yes(settings.restore_on_exit),
+        settings.games.len(),
+        enabled
+    ));
+    if !settings.games.is_empty() {
+        let exes: Vec<String> = settings
+            .games
+            .iter()
+            .map(|g| match g.percent {
+                Some(p) => format!("{} ({p} %)", g.exe),
+                None => g.exe.clone(),
+            })
+            .collect();
+        out.push(format!("Jeux : {}", exes.join(", ")));
+    }
+    out.push(format!(
+        "État : {}{}{}",
+        if runtime.previewing {
+            "aperçu".to_string()
+        } else {
+            runtime
+                .active_game_name
+                .as_deref()
+                .map(|n| format!("en jeu ({n})"))
+                .unwrap_or_else(|| "bureau".to_string())
+        },
+        runtime
+            .applied_percent
+            .map(|p| format!(", {p} % appliqué"))
+            .unwrap_or_default(),
+        runtime
+            .error
+            .as_deref()
+            .map(|e| format!(", erreur : {e}"))
+            .unwrap_or_default()
+    ));
+    let tail = journal::tail(40);
+    if !tail.is_empty() {
+        out.push(String::new());
+        out.push("Journal (heures UTC) :".to_string());
+        out.extend(tail);
+    }
+    out.join("\n")
+}
+
+/// Ouvre le dossier des journaux dans l'Explorateur.
+#[tauri::command]
+fn open_logs() -> Result<(), String> {
+    let dir = journal::dir().ok_or("journal indisponible")?;
+    std::process::Command::new("explorer")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -214,27 +447,48 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-/// Surveille la fenetre au premier plan et enregistre les reglages modifies.
+/// Surveille la fenetre au premier plan, recharge le pilote si besoin
+/// et enregistre les reglages modifies.
 fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
-    std::thread::spawn(move || loop {
-        let (runtime, changed, to_save, paused, learned) = {
-            let mut e = shared.lock();
-            let now = Instant::now();
-            let (rt, changed) = e.tick(now);
-            let learned = e.take_learned().then(|| e.settings().clone());
-            (rt, changed, e.take_dirty(now), e.settings().paused, learned)
-        };
-        if let Some(s) = learned {
-            let _ = app.emit("settings", &s);
+    std::thread::spawn(move || {
+        let mut prev = Runtime::default();
+        loop {
+            let (runtime, changed, to_save, paused, engine_changes, gpu) = {
+                let mut e = shared.lock();
+                let now = Instant::now();
+                let gpu = if e.driver_needs_reload(now) {
+                    reload_driver(&mut e, now)
+                } else {
+                    None
+                };
+                let (rt, changed) = e.tick(now);
+                let engine_changes = e.take_engine_changes().then(|| settings_event(&e));
+                (
+                    rt,
+                    changed,
+                    e.take_dirty(now),
+                    e.settings().paused,
+                    engine_changes,
+                    gpu,
+                )
+            };
+            if let Some(info) = gpu {
+                let _ = app.emit("gpu", &info);
+            }
+            if let Some(ev) = engine_changes {
+                let _ = app.emit("settings", ev);
+            }
+            if changed {
+                log_transition(&prev, &runtime);
+                let _ = app.emit("runtime", &runtime);
+                refresh_tray(&app, &runtime, paused);
+                prev = runtime;
+            }
+            if let Some(s) = to_save {
+                shared.save(&app, &s);
+            }
+            std::thread::sleep(POLL_EVERY);
         }
-        if changed {
-            let _ = app.emit("runtime", &runtime);
-            refresh_tray(&app, &runtime, paused);
-        }
-        if let Some(s) = to_save {
-            shared.save(&app, &s);
-        }
-        std::thread::sleep(POLL_EVERY);
     });
 }
 
@@ -271,9 +525,23 @@ fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
             "open" => show_main(app),
             "pause" => {
                 if let Some(shared) = app.try_state::<Arc<Shared>>() {
-                    let mut s = shared.lock().settings().clone();
-                    s.paused = !s.paused;
-                    apply_settings(app, &shared, s, true);
+                    let (runtime, ev) = {
+                        let mut e = shared.lock();
+                        let rt = e.toggle_pause(Instant::now());
+                        // Deja transmis ici : la surveillance n'a pas a le refaire.
+                        e.take_engine_changes();
+                        (rt, settings_event(&e))
+                    };
+                    let paused = ev.settings.paused;
+                    journal::write(if paused {
+                        "Pause (zone de notification)"
+                    } else {
+                        "Reprise (zone de notification)"
+                    });
+                    set_pause_check(&shared, paused);
+                    refresh_tray(app, &runtime, paused);
+                    let _ = app.emit("settings", ev);
+                    let _ = app.emit("runtime", &runtime);
                 }
             }
             "update" => {
@@ -313,6 +581,9 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ))
         .setup(|app| {
+            if let Ok(dir) = app.path().app_log_dir() {
+                journal::init(&dir);
+            }
             let path = app.path().app_data_dir()?.join("settings.json");
             let saved = load_settings(&path);
             let first_run = saved.is_none();
@@ -321,6 +592,19 @@ pub fn run() {
             if first_run {
                 engine.adopt_current_as_desktop();
             }
+            let gpu = engine.gpu();
+            journal::write(format!(
+                "Demarrage de Skiu Vibrance {} — {}",
+                env!("CARGO_PKG_VERSION"),
+                if gpu.available {
+                    format!("{} ({}, {} ecran(s))", gpu.name, gpu.api, gpu.displays)
+                } else {
+                    format!(
+                        "pilote indisponible : {}",
+                        gpu.error.as_deref().unwrap_or("raison inconnue")
+                    )
+                }
+            ));
             let shared = Arc::new(Shared {
                 engine: Mutex::new(engine),
                 path,
@@ -330,6 +614,14 @@ pub fn run() {
             });
             app.manage(shared.clone());
             build_tray(app.handle(), &shared)?;
+            {
+                // Deconnexion / arret de Windows : la fermeture normale n'a pas toujours lieu.
+                let app = app.handle().clone();
+                let shared = shared.clone();
+                skiu_win::on_session_end(move || {
+                    shutdown(&app, &shared, "Fin de session Windows");
+                });
+            }
             spawn_monitor(app.handle().clone(), shared);
 
             // Lance par Windows au demarrage : on reste discret dans la zone de notification.
@@ -342,6 +634,10 @@ pub fn run() {
             get_state,
             update_settings,
             set_preview,
+            retry_gpu,
+            prepare_update,
+            diagnostic,
+            open_logs,
             list_windows,
             pick_exe,
             exe_icon,
@@ -363,11 +659,7 @@ pub fn run() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 if let Some(shared) = app.try_state::<Arc<Shared>>() {
-                    let pending = shared.lock().flush();
-                    if let Some(s) = pending {
-                        shared.save(app, &s);
-                    }
-                    shared.lock().restore();
+                    shutdown(app, &shared, "Fermeture de l'application");
                 }
             }
         });

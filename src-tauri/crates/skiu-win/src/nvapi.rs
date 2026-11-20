@@ -10,8 +10,9 @@ use core::mem::{size_of, transmute_copy};
 use std::ffi::CString;
 
 use skiu_core::{Dvc, GpuInfo, Scale};
-use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
+    System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
 };
 
 type Status = i32;
@@ -87,6 +88,9 @@ struct Fns {
 }
 
 pub struct Nvapi {
+    /// Liberee a la destruction : un rechargement (apres une mise a jour du pilote)
+    /// doit charger la nouvelle DLL, pas reutiliser l'ancienne restee en memoire.
+    lib: usize,
     fns: Fns,
     api: Api,
     scale: Scale,
@@ -129,6 +133,28 @@ impl Nvapi {
                     "{dll} introuvable : aucun pilote NVIDIA installe ?"
                 ));
             }
+            let mut me = match Self::open(lib) {
+                Ok(me) => me,
+                Err(e) => {
+                    FreeLibrary(lib);
+                    return Err(e);
+                }
+            };
+            // A partir d'ici, `Drop` decharge NVAPI et libere la DLL en cas d'erreur.
+            let displays = me.displays();
+            let Some(&first) = displays.first() else {
+                return Err(
+                    "Aucun ecran NVIDIA detecte (ecran branche sur la carte NVIDIA ?)".into(),
+                );
+            };
+            me.detect_api(first)?;
+            Ok(me)
+        }
+    }
+
+    /// Initialise NVAPI et resout les fonctions utiles depuis la DLL chargee.
+    unsafe fn open(lib: HMODULE) -> Result<Self, String> {
+        {
             let qi_ptr = GetProcAddress(lib, c"nvapi_QueryInterface".as_ptr().cast());
             let Some(qi_ptr) = qi_ptr else {
                 return Err("nvapi_QueryInterface absent du pilote".into());
@@ -154,7 +180,8 @@ impl Nvapi {
             };
 
             let gpu_name = gpu_name(qi).unwrap_or_else(|| "GPU NVIDIA".to_string());
-            let mut me = Nvapi {
+            Ok(Nvapi {
+                lib: lib as usize,
                 fns,
                 api: Api::Classic,
                 scale: Scale {
@@ -165,16 +192,7 @@ impl Nvapi {
                 },
                 default_percent: 50,
                 gpu_name,
-            };
-
-            let displays = me.displays();
-            let Some(&first) = displays.first() else {
-                return Err(
-                    "Aucun ecran NVIDIA detecte (ecran branche sur la carte NVIDIA ?)".into(),
-                );
-            };
-            me.detect_api(first)?;
-            Ok(me)
+            })
         }
     }
 
@@ -403,12 +421,28 @@ mod tests {
         let level = nv.get_percent(first).expect("niveau lisible");
         assert!((info.min_percent..=info.max_percent).contains(&level));
     }
+
+    /// Rechargement (apres une mise a jour du pilote) : decharger puis recharger fonctionne.
+    #[test]
+    #[ignore = "necessite une carte NVIDIA"]
+    fn reloads_real_driver() {
+        let first = Nvapi::load().expect("premier chargement");
+        let level = {
+            let mut nv = first;
+            let d = *nv.displays().first().expect("au moins un ecran");
+            nv.get_percent(d).expect("niveau lisible")
+        }; // NVAPI decharge et DLL liberee ici
+        let mut again = Nvapi::load().expect("rechargement");
+        let d = *again.displays().first().expect("au moins un ecran");
+        assert_eq!(again.get_percent(d).expect("niveau lisible"), level);
+    }
 }
 
 impl Drop for Nvapi {
     fn drop(&mut self) {
         unsafe {
             (self.fns.unload)();
+            FreeLibrary(self.lib as HMODULE);
         }
     }
 }

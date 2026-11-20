@@ -62,8 +62,16 @@ export interface Picked {
   path: string;
 }
 
+/** Réglages modifiés par le moteur, avec la révision de ses modifications. */
+export interface SettingsEvent {
+  settings: Settings;
+  rev: number;
+}
+
 export interface AppState {
   settings: Settings;
+  /** Révision des modifications faites par le moteur (pause depuis la zone de notification...). */
+  rev: number;
   gpu: GpuInfo;
   runtime: Runtime;
   autostart: boolean;

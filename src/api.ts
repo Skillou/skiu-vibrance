@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import pkg from "../package.json";
-import type { AppState, Picked, Runtime, Settings, WindowInfo } from "./types";
+import type { AppState, GpuInfo, Picked, Runtime, Settings, SettingsEvent, WindowInfo } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -38,6 +38,7 @@ const demo = {
       error: null,
     },
     runtime: { previewing: false, appliedPercent: 55, activeGameId: null, activeGameName: null },
+    rev: 0,
     autostart: false,
     version: pkg.version,
   } as AppState,
@@ -59,8 +60,9 @@ export const api = {
     await sleep(60);
     return structuredClone({ ...demo.state, runtime: demoRuntime() });
   },
-  async updateSettings(settings: Settings): Promise<Runtime> {
-    if (isTauri) return invoke<Runtime>("update_settings", { settings });
+  /** `rev` : dernière révision du moteur reçue, pour qu'une copie périmée n'annule pas une pause. */
+  async updateSettings(settings: Settings, rev: number): Promise<Runtime> {
+    if (isTauri) return invoke<Runtime>("update_settings", { settings, rev });
     demo.state.settings = structuredClone(settings);
     return demoRuntime();
   },
@@ -68,6 +70,25 @@ export const api = {
     if (isTauri) return invoke<Runtime>("set_preview", { on });
     demo.state.runtime.previewing = on;
     return demoRuntime();
+  },
+  /** Nouvelle tentative de connexion au pilote NVIDIA. */
+  async retryGpu(): Promise<GpuInfo> {
+    if (isTauri) return invoke<GpuInfo>("retry_gpu");
+    await sleep(400);
+    return demo.state.gpu;
+  },
+  /** Avant (`true`) ou après l'échec (`false`) de l'installation d'une mise à jour. */
+  async prepareUpdate(on: boolean): Promise<Runtime> {
+    if (isTauri) return invoke<Runtime>("prepare_update", { on });
+    return demoRuntime();
+  },
+  /** Rapport texte (version, pilote, écrans, réglages, journal) à copier pour demander de l'aide. */
+  async diagnostic(): Promise<string> {
+    if (isTauri) return invoke<string>("diagnostic");
+    return `Skiu Vibrance ${pkg.version} (mode démo)`;
+  },
+  async openLogs(): Promise<void> {
+    if (isTauri) return invoke<void>("open_logs");
   },
   async listWindows(): Promise<WindowInfo[]> {
     if (isTauri) return invoke<WindowInfo[]>("list_windows");
@@ -106,9 +127,14 @@ export const api = {
     if (!isTauri) return () => {};
     return listen("check-update", () => cb());
   },
-  async onSettings(cb: (s: Settings) => void): Promise<() => void> {
+  async onSettings(cb: (ev: SettingsEvent) => void): Promise<() => void> {
     if (!isTauri) return () => {};
-    return listen<Settings>("settings", (e) => cb(e.payload));
+    return listen<SettingsEvent>("settings", (e) => cb(e.payload));
+  },
+  /** Pilote rechargé (connecté après le démarrage, ou après une mise à jour du pilote). */
+  async onGpu(cb: (g: GpuInfo) => void): Promise<() => void> {
+    if (!isTauri) return () => {};
+    return listen<GpuInfo>("gpu", (e) => cb(e.payload));
   },
   /** Échec (message) ou retour à la normale (null) de l'enregistrement des réglages. */
   async onSaveError(cb: (error: string | null) => void): Promise<() => void> {

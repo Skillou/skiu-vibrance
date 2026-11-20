@@ -1,7 +1,8 @@
-import { CheckCircle2, Cpu, Download, Layers, Loader2, Monitor, Moon, RefreshCw, Sun, SunMoon, TriangleAlert, Tv } from "lucide-react";
+import { CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, RefreshCw, Sun, SunMoon, TriangleAlert, Tv } from "lucide-react";
+import { api } from "../api";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
-import type { AppState, Patch, Settings } from "../types";
+import type { AppState, Patch, Settings, Toast } from "../types";
 import type { Updater } from "../updater";
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   autostart: boolean;
   setAutostart: (v: boolean) => void;
   updater: Updater;
+  retryGpu: () => void;
+  toast: Toast;
 }
 
 function Row({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
@@ -92,8 +95,28 @@ function UpdateSection({ version, settings, patch, updater }: { version: string;
   );
 }
 
-export function SettingsPage({ state, settings, patch, autostart, setAutostart, updater }: Props) {
+export function SettingsPage({ state, settings, patch, autostart, setAutostart, updater, retryGpu, toast }: Props) {
   const g = state.gpu;
+  const copyDiagnostic = async () => {
+    try {
+      const text = await api.diagnostic();
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // Repli si l'API presse-papiers est refusée par la WebView.
+        const area = document.createElement("textarea");
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        area.remove();
+        if (!ok) throw new Error("copie refusée");
+      }
+      toast("Diagnostic copié : colle-le dans ton message d'aide");
+    } catch {
+      toast("Impossible de copier le diagnostic");
+    }
+  };
   return (
     <div className="page">
       <div className="page-head">
@@ -161,6 +184,19 @@ export function SettingsPage({ state, settings, patch, autostart, setAutostart, 
           <div><dt>Version</dt><dd>{state.version}</dd></div>
         </dl>
         {g.error && <p className="diag-err">{g.error}</p>}
+        <div className="diag-actions">
+          {!g.available && (
+            <button className="btn" onClick={retryGpu}>
+              <RefreshCw size={15} /> Réessayer la connexion
+            </button>
+          )}
+          <button className="btn" onClick={copyDiagnostic}>
+            <ClipboardCopy size={15} /> Copier le diagnostic
+          </button>
+          <button className="btn" onClick={() => api.openLogs().catch(() => toast("Impossible d'ouvrir le dossier des journaux"))}>
+            <FolderOpen size={15} /> Ouvrir les journaux
+          </button>
+        </div>
         <p className="diag-note">
           <Layers size={14} /> Ne fonctionne qu'avec les cartes NVIDIA. Skiu Vibrance utilise l'interface officielle du pilote, sans DLL tierce.
         </p>

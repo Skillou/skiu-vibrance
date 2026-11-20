@@ -20,6 +20,35 @@ pub const SAVE_RETRY: Duration = Duration::from_secs(5);
 pub const RESYNC_EVERY: Duration = Duration::from_secs(3);
 /// Ecart tolere (en %) entre le niveau lu et le niveau voulu (arrondis de l'echelle native).
 const RESYNC_TOLERANCE: i32 = 1;
+/// Erreurs pilote ininterrompues pendant ce delai : le pilote est recharge
+/// (mise a jour du pilote, GPU reinitialise...).
+pub const RELOAD_AFTER: Duration = Duration::from_secs(10);
+/// Premier delai entre deux rechargements du pilote, double a chaque echec.
+pub const RELOAD_FIRST: Duration = Duration::from_secs(5);
+/// Delai maximal entre deux rechargements.
+pub const RELOAD_MAX: Duration = Duration::from_secs(120);
+
+/// Pilote provisoire pendant un rechargement (l'ancien doit etre libere avant
+/// de charger le nouveau, sinon Windows rendrait la meme DLL deja chargee).
+struct Detached;
+
+impl Dvc for Detached {
+    fn info(&self) -> GpuInfo {
+        GpuInfo::unavailable("Pilote en cours de rechargement")
+    }
+    fn displays(&self) -> Vec<DisplayId> {
+        Vec::new()
+    }
+    fn display_for_monitor(&self, _: &str) -> Option<DisplayId> {
+        None
+    }
+    fn get_percent(&mut self, _: DisplayId) -> Result<i32, String> {
+        Err("pilote en cours de rechargement".into())
+    }
+    fn set_percent(&mut self, _: DisplayId, _: i32) -> Result<(), String> {
+        Err("pilote en cours de rechargement".into())
+    }
+}
 
 pub struct Engine {
     settings: Settings,
@@ -31,9 +60,22 @@ pub struct Engine {
     dirty_at: Option<Instant>,
     last_error: Option<String>,
     last_resync: Option<Instant>,
-    settings_learned: bool,
+    /// Le moteur a modifie les reglages de lui-meme : l'interface doit etre prevenue.
+    engine_changed: bool,
+    /// Revision des modifications faites par le moteur (pause depuis la zone de
+    /// notification, chemin appris...) : sert a reperer une copie perimee de l'interface.
+    rev: u64,
     /// Plage reellement pilotable (en %), si le pilote est disponible.
     range: Option<(i32, i32)>,
+    /// Debut de la serie d'erreurs pilote en cours.
+    error_since: Option<Instant>,
+    /// Pas de nouveau rechargement du pilote avant cet instant.
+    next_reload: Option<Instant>,
+    reload_delay: Duration,
+    /// Premier lancement sans pilote : le niveau bureau sera repris a sa connexion.
+    adopt_pending: bool,
+    /// Mise a jour en cours d'installation : niveau bureau partout, sans bascule.
+    suspended: bool,
 }
 
 /// Jeu detecte au premier plan (ou apercu), avec le niveau a appliquer.
@@ -58,8 +100,15 @@ impl Engine {
             dirty_at: None,
             last_error: None,
             last_resync: None,
-            settings_learned: false,
+            engine_changed: false,
+            rev: 0,
             range,
+            error_since: None,
+            // Le pilote vient d'etre charge : s'il est absent, on retentera plus tard.
+            next_reload: range.is_none().then(|| Instant::now() + RELOAD_FIRST),
+            reload_delay: RELOAD_FIRST,
+            adopt_pending: false,
+            suspended: false,
         };
         let before = me.settings.clone();
         me.normalize();
@@ -95,15 +144,114 @@ impl Engine {
 
     /// Premier lancement : reprend le niveau actuel du pilote comme niveau « bureau »
     /// pour ne rien changer a l'ecran de l'utilisateur au demarrage.
+    /// Si le pilote ne repond pas encore, le niveau sera repris a sa connexion.
     pub fn adopt_current_as_desktop(&mut self) {
         let first = self.dvc.displays().into_iter().next();
-        if let Some(d) = first {
-            if let Ok(p) = self.dvc.get_percent(d) {
+        let level = first.and_then(|d| self.dvc.get_percent(d).ok());
+        match level {
+            Some(p) => {
                 self.settings.desktop = p;
                 self.normalize();
                 self.dirty_at = Some(Instant::now());
+                self.adopt_pending = false;
+            }
+            None => self.adopt_pending = true,
+        }
+    }
+
+    /// Revision courante des modifications faites par le moteur.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    fn mark_engine_change(&mut self, now: Instant) {
+        self.rev += 1;
+        self.engine_changed = true;
+        self.dirty_at = Some(now);
+    }
+
+    /// Reglages envoyes par l'interface, qui connaissait la revision `seen` du moteur.
+    /// Si elle n'a pas encore vu une pause decidee par le moteur (zone de notification),
+    /// sa copie perimee ne doit pas l'annuler.
+    pub fn update_settings_seen(
+        &mut self,
+        mut settings: Settings,
+        seen: u64,
+        now: Instant,
+    ) -> Runtime {
+        if seen < self.rev {
+            settings.paused = self.settings.paused;
+        }
+        self.update_settings(settings, now)
+    }
+
+    /// Pause / reprise depuis la zone de notification.
+    pub fn toggle_pause(&mut self, now: Instant) -> Runtime {
+        self.settings.paused = !self.settings.paused;
+        self.mark_engine_change(now);
+        self.step(now);
+        self.runtime.clone()
+    }
+
+    /// Mise a jour en cours : niveau bureau partout et plus de bascule (l'installateur
+    /// ferme l'application sans lui laisser le temps de restaurer quoi que ce soit).
+    pub fn set_suspended(&mut self, on: bool, now: Instant) -> Runtime {
+        self.suspended = on;
+        if on {
+            self.preview_until = None;
+        }
+        self.step(now);
+        self.runtime.clone()
+    }
+
+    /// Niveau actuel de chaque ecran, lu sur le pilote (diagnostic).
+    pub fn display_levels(&mut self) -> Vec<Result<i32, String>> {
+        self.dvc
+            .displays()
+            .into_iter()
+            .map(|d| self.dvc.get_percent(d))
+            .collect()
+    }
+
+    /// Vrai si le pilote doit etre recharge : absent, ou en erreur continue depuis
+    /// `RELOAD_AFTER`, et le delai depuis la derniere tentative est ecoule.
+    pub fn driver_needs_reload(&self, now: Instant) -> bool {
+        let broken = self.range.is_none()
+            || self
+                .error_since
+                .is_some_and(|t| now.duration_since(t) >= RELOAD_AFTER);
+        broken && self.next_reload.is_none_or(|t| now >= t)
+    }
+
+    /// Libere le pilote actuel puis en charge un nouveau avec `load`.
+    /// Renvoie vrai si les informations du pilote ont change.
+    pub fn reload_driver(&mut self, load: impl FnOnce() -> Box<dyn Dvc>, now: Instant) -> bool {
+        let before = self.dvc.info();
+        drop(std::mem::replace(&mut self.dvc, Box::new(Detached)));
+        self.dvc = load();
+        let info = self.dvc.info();
+        self.range = (info.available && info.max_percent > info.min_percent)
+            .then_some((info.min_percent, info.max_percent));
+        self.applied.clear();
+        self.last_resync = None;
+        self.error_since = None;
+        // Le delai ne revient au minimum qu'apres un cycle sans erreur (voir `step`).
+        self.reload_delay = (self.reload_delay * 2).min(RELOAD_MAX);
+        self.next_reload = Some(now + self.reload_delay);
+
+        if self.range.is_some() && self.adopt_pending {
+            self.adopt_current_as_desktop();
+            if !self.adopt_pending {
+                self.mark_engine_change(now);
             }
         }
+        let settings = self.settings.clone();
+        self.normalize();
+        if self.settings != settings {
+            self.mark_engine_change(now);
+        }
+        self.step(now);
+        info != before
     }
 
     pub fn update_settings(&mut self, mut settings: Settings, now: Instant) -> Runtime {
@@ -169,10 +317,11 @@ impl Engine {
         self.dirty_at.take().map(|_| self.settings.clone())
     }
 
-    /// Vrai (une seule fois) si le moteur a complete les reglages de lui-meme
-    /// (chemin d'un jeu appris) : l'interface doit alors etre mise a jour.
-    pub fn take_learned(&mut self) -> bool {
-        std::mem::take(&mut self.settings_learned)
+    /// Vrai (une seule fois) si le moteur a modifie les reglages de lui-meme
+    /// (chemin d'un jeu appris, bornes d'un nouveau pilote...) : l'interface doit
+    /// alors etre mise a jour.
+    pub fn take_engine_changes(&mut self) -> bool {
+        std::mem::take(&mut self.engine_changed)
     }
 
     /// Remet le niveau « bureau » partout (fermeture de l'application).
@@ -205,7 +354,7 @@ impl Engine {
     fn matching_game(&mut self, now: Instant) -> Option<GameHit> {
         if let Some(t) = self.preview_until {
             // La pause (y compris depuis la zone de notification) interrompt l'apercu.
-            if now >= t || self.settings.paused {
+            if now >= t || self.settings.paused || self.suspended {
                 self.preview_until = None;
             }
         }
@@ -216,7 +365,7 @@ impl Engine {
                 monitor: None,
             });
         }
-        if self.settings.paused {
+        if self.settings.paused || self.suspended {
             return None;
         }
         let fg = self.sys.foreground()?;
@@ -226,12 +375,14 @@ impl Engine {
             .iter_mut()
             .find(|g| g.enabled && g.exe.eq_ignore_ascii_case(&fg.exe))?;
         // Jeu ajoute sans chemin : on retient celui du processus (sert a afficher son icone).
-        if entry.path.is_none() && fg.path.is_some() {
+        let learned = entry.path.is_none() && fg.path.is_some();
+        if learned {
             entry.path = fg.path.clone();
-            self.dirty_at = Some(now);
-            self.settings_learned = true;
         }
         let game = entry.clone();
+        if learned {
+            self.mark_engine_change(now);
+        }
         let percent = game.percent.unwrap_or(self.settings.game_default);
         Some(GameHit {
             game: Some(game),
@@ -272,6 +423,12 @@ impl Engine {
                     Err(e) => failure = Some(e),
                 }
             }
+        }
+        if failure.is_some() {
+            self.error_since.get_or_insert(now);
+        } else if !displays.is_empty() {
+            self.error_since = None;
+            self.reload_delay = RELOAD_FIRST;
         }
         self.last_error = failure;
 
@@ -729,8 +886,8 @@ mod tests {
             monitor: None,
         });
         e.tick(Instant::now());
-        assert!(e.take_learned());
-        assert!(!e.take_learned(), "signale une seule fois");
+        assert!(e.take_engine_changes());
+        assert!(!e.take_engine_changes(), "signale une seule fois");
         assert_eq!(
             e.settings().games[0].path.as_deref(),
             Some(r"D:\Steam\cs2.exe")
@@ -749,5 +906,126 @@ mod tests {
         let (mut e, _log) = setup(vec![]);
         e.adopt_current_as_desktop();
         assert_eq!(e.settings().desktop, 57);
+    }
+
+    #[test]
+    fn stale_ui_copy_does_not_undo_tray_pause() {
+        let (mut e, _log) = setup(vec![]);
+        let t = Instant::now();
+        let seen = e.rev();
+        let ui_copy = e.settings().clone();
+        e.toggle_pause(t);
+        assert!(e.take_engine_changes(), "l'interface doit etre prevenue");
+        // Envoi de l'interface parti avant qu'elle ne recoive la pause.
+        e.update_settings_seen(ui_copy, seen, t);
+        assert!(e.settings().paused, "la pause n'est pas annulee");
+
+        // L'interface a vu la pause : elle peut la lever.
+        let mut s = e.settings().clone();
+        s.paused = false;
+        e.update_settings_seen(s, e.rev(), t);
+        assert!(!e.settings().paused);
+    }
+
+    #[test]
+    fn suspended_applies_desktop_and_ignores_games() {
+        let (mut e, log) = setup(vec![game("cs2.exe", Some(90))]);
+        let t = Instant::now();
+        log.lock().unwrap().fg = fg("cs2.exe", "\\\\.\\DISPLAY1");
+        e.tick(t);
+        e.set_preview(true, t);
+        take(&log);
+        let rt = e.set_suspended(true, t);
+        assert!(!rt.previewing && rt.active_game_id.is_none());
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+        e.tick(t);
+        assert!(take(&log).is_empty());
+        // Installation annulee : la bascule reprend.
+        e.set_suspended(false, t);
+        assert_eq!(take(&log), vec![(1, 90), (2, 90)]);
+    }
+
+    /// Pilote absent (pas encore pret, en cours de mise a jour...).
+    struct Absent;
+
+    impl Dvc for Absent {
+        fn info(&self) -> GpuInfo {
+            GpuInfo::unavailable("absent")
+        }
+        fn displays(&self) -> Vec<DisplayId> {
+            Vec::new()
+        }
+        fn display_for_monitor(&self, _: &str) -> Option<DisplayId> {
+            None
+        }
+        fn get_percent(&mut self, _: DisplayId) -> Result<i32, String> {
+            Err("absent".into())
+        }
+        fn set_percent(&mut self, _: DisplayId, _: i32) -> Result<(), String> {
+            Err("absent".into())
+        }
+    }
+
+    #[test]
+    fn missing_driver_is_retried_with_backoff_then_adopted() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let t = Instant::now();
+        let mut e = Engine::new(
+            Settings::default(),
+            Box::new(Absent),
+            Box::new(FakeSys(log.clone())),
+        );
+        e.adopt_current_as_desktop();
+        assert!(
+            !e.driver_needs_reload(t),
+            "pas de nouvelle tentative immediate"
+        );
+        assert!(e.driver_needs_reload(t + RELOAD_FIRST + Duration::from_millis(5)));
+
+        let t1 = t + RELOAD_FIRST + Duration::from_millis(5);
+        assert!(!e.reload_driver(|| Box::new(Absent), t1));
+        assert!(!e.driver_needs_reload(t1 + RELOAD_FIRST));
+        assert!(e.driver_needs_reload(t1 + RELOAD_FIRST * 2), "delai double");
+
+        let t2 = t1 + RELOAD_FIRST * 2;
+        assert!(e.reload_driver(|| Box::new(FakeDvc(log.clone())), t2));
+        assert!(e.gpu().available);
+        assert_eq!(
+            e.settings().desktop,
+            57,
+            "niveau du pilote repris au premier lancement"
+        );
+        assert!(e.take_engine_changes());
+        assert!(!e.driver_needs_reload(t2 + RELOAD_MAX));
+        assert_eq!(take(&log), vec![(1, 57), (2, 57)]);
+    }
+
+    #[test]
+    fn persistent_driver_errors_trigger_reload() {
+        let (mut e, log) = setup(vec![]);
+        let t = Instant::now();
+        log.lock().unwrap().fail = true;
+        e.tick(t);
+        assert!(!e.driver_needs_reload(t + RELOAD_AFTER - Duration::from_millis(1)));
+        assert!(e.driver_needs_reload(t + RELOAD_AFTER));
+
+        // Le pilote recharge fonctionne : niveaux reappliques, cache oublie.
+        log.lock().unwrap().fail = false;
+        let t2 = t + RELOAD_AFTER;
+        e.reload_driver(|| Box::new(FakeDvc(log.clone())), t2);
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+        assert!(e.runtime().error.is_none());
+        assert!(!e.driver_needs_reload(t2 + RELOAD_MAX));
+    }
+
+    #[test]
+    fn brief_driver_error_does_not_trigger_reload() {
+        let (mut e, log) = setup(vec![]);
+        let t = Instant::now();
+        log.lock().unwrap().fail = true;
+        e.tick(t);
+        log.lock().unwrap().fail = false;
+        e.tick(t + Duration::from_secs(1));
+        assert!(!e.driver_needs_reload(t + RELOAD_AFTER * 3));
     }
 }

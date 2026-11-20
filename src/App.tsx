@@ -36,6 +36,8 @@ export function App() {
   const latest = useRef<Settings | null>(null);
   /** Derniers réglages connus du moteur (envoyés ou reçus) : base de la fusion. */
   const synced = useRef<Settings | null>(null);
+  /** Dernière révision des modifications du moteur reçue (envoyée avec chaque modification). */
+  const rev = useRef(0);
   const updater = useUpdater(!!settings?.autoUpdate);
 
   const toast = useCallback<Toast>((message, action) => {
@@ -56,6 +58,7 @@ export function App() {
         setAutostartState(s.autostart);
         latest.current = s.settings;
         synced.current = s.settings;
+        rev.current = s.rev;
       })
       .catch((e) => setFatal(String(e)));
     const offs: Promise<() => void>[] = [
@@ -63,7 +66,8 @@ export function App() {
       // Réglages modifiés par le moteur (pause depuis la zone de notification, chemin appris).
       // Une modification de l'interface pas encore envoyée n'est pas écrasée : seuls les
       // champs qu'elle n'a pas touchés prennent la valeur du moteur.
-      api.onSettings((theirs) => {
+      api.onSettings(({ settings: theirs, rev: r }) => {
+        rev.current = r;
         const ours = latest.current;
         const base = synced.current;
         synced.current = theirs;
@@ -71,6 +75,8 @@ export function App() {
         latest.current = next;
         setSettings(next);
       }),
+      // Pilote connecté après le démarrage (ou rechargé après une mise à jour du pilote).
+      api.onGpu((gpu) => setState((s) => s && { ...s, gpu })),
       api.onSaveError((error) => {
         if (error) toast("Impossible d'enregistrer les réglages, nouvelle tentative dans quelques secondes");
         else toast("Réglages enregistrés");
@@ -104,7 +110,7 @@ export function App() {
       timer.current = undefined;
       const sent = latest.current!;
       synced.current = sent;
-      api.updateSettings(sent).then(setRuntime).catch(() => toast("Impossible d'appliquer les réglages"));
+      api.updateSettings(sent, rev.current).then(setRuntime).catch(() => toast("Impossible d'appliquer les réglages"));
     }, 50);
   }, [toast]);
 
@@ -114,6 +120,16 @@ export function App() {
     },
     [toast],
   );
+
+  const retryGpu = useCallback(async () => {
+    try {
+      const gpu = await api.retryGpu();
+      setState((s) => s && { ...s, gpu });
+      toast(gpu.available ? "Pilote NVIDIA connecté" : "Toujours aucun pilote NVIDIA joignable");
+    } catch {
+      toast("Nouvelle tentative impossible");
+    }
+  }, [toast]);
 
   const setAutostart = useCallback(
     (v: boolean) => {
@@ -215,9 +231,11 @@ export function App() {
         </aside>
 
         <main>
-          {tab === "vibrance" && <VibrancePage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} preview={preview} />}
+          {tab === "vibrance" && <VibrancePage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} preview={preview} retryGpu={retryGpu} />}
           {tab === "games" && <GamesPage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} toast={toast} />}
-          {tab === "settings" && <SettingsPage state={state} settings={settings} patch={patch} autostart={autostart} setAutostart={setAutostart} updater={updater} />}
+          {tab === "settings" && (
+            <SettingsPage state={state} settings={settings} patch={patch} autostart={autostart} setAutostart={setAutostart} updater={updater} retryGpu={retryGpu} toast={toast} />
+          )}
         </main>
       </div>
 

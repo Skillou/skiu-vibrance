@@ -12,7 +12,7 @@ use windows_sys::Win32::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::WindowsAndMessaging::{
-        EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+        EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
         GetWindowThreadProcessId, IsWindowVisible,
     },
 };
@@ -102,6 +102,47 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
     1
 }
 
+/// Hote des applications UWP / Xbox : la fenetre lui appartient, le jeu est un processus enfant.
+const FRAME_HOST: &str = "applicationframehost.exe";
+
+/// (processus de l'hote, processus trouve dans une fenetre enfant).
+unsafe extern "system" fn find_hosted(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam as *mut (u32, u32));
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != 0 && pid != ctx.0 {
+        ctx.1 = pid;
+        return 0;
+    }
+    1
+}
+
+/// Chemin du processus qui possede vraiment la fenetre : pour une application UWP,
+/// celui du jeu heberge plutot que celui d'`ApplicationFrameHost.exe`.
+unsafe fn owner_path(hwnd: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return None;
+    }
+    let path = process_path(pid)?;
+    if !file_name(&path).eq_ignore_ascii_case(FRAME_HOST) {
+        return Some(path);
+    }
+    let mut ctx = (pid, 0u32);
+    EnumChildWindows(
+        hwnd,
+        Some(find_hosted),
+        &mut ctx as *mut (u32, u32) as LPARAM,
+    );
+    Some(
+        (ctx.1 != 0)
+            .then(|| process_path(ctx.1))
+            .flatten()
+            .unwrap_or(path),
+    )
+}
+
 impl Sys for WinSys {
     fn foreground(&mut self) -> Option<Fg> {
         unsafe {
@@ -109,12 +150,7 @@ impl Sys for WinSys {
             if hwnd.is_null() {
                 return None;
             }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == 0 {
-                return None;
-            }
-            let path = process_path(pid)?;
+            let path = owner_path(hwnd)?;
             Some(Fg {
                 exe: file_name(&path),
                 monitor: monitor_name(hwnd),
@@ -139,9 +175,7 @@ impl Sys for WinSys {
                 if title.is_empty() {
                     continue;
                 }
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                let Some(path) = process_path(pid) else {
+                let Some(path) = owner_path(hwnd) else {
                     continue;
                 };
                 let exe = file_name(&path);
