@@ -1,4 +1,5 @@
-import { CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, RefreshCw, Sun, SunMoon, TriangleAlert, Tv } from "lucide-react";
+import { CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, Plus, RefreshCw, Sun, SunMoon, TriangleAlert, Tv, X } from "lucide-react";
+import { useState } from "react";
 import { api } from "../api";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
@@ -95,6 +96,67 @@ function UpdateSection({ version, settings, patch, updater }: { version: string;
   );
 }
 
+const DELAYS = [
+  { value: "0", label: "Aucun" },
+  { value: "500", label: "0,5 s" },
+  { value: "1500", label: "1,5 s" },
+  { value: "3000", label: "3 s" },
+  { value: "5000", label: "5 s" },
+];
+
+function DetectionSection({ settings, patch }: { settings: Settings; patch: Patch }) {
+  const [draft, setDraft] = useState("");
+  const addExclusion = () => {
+    let exe = draft.trim().toLowerCase();
+    if (!exe) return;
+    if (!exe.endsWith(".exe")) exe += ".exe";
+    patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.includes(exe) ? s.fullscreenExclusions : [...s.fullscreenExclusions, exe] }));
+    setDraft("");
+  };
+  // Délai hors des choix proposés (fichier modifié à la main) : le plus proche est affiché.
+  const delay = DELAYS.reduce((a, b) => (Math.abs(+b.value - settings.exitDelayMs) < Math.abs(+a.value - settings.exitDelayMs) ? b : a)).value;
+  return (
+    <section className="glass group">
+      <Row title="Délai avant le retour au bureau" desc="Garde la vibrance de jeu un instant après avoir quitté le jeu : un Alt+Tab rapide ne fait pas clignoter les couleurs.">
+        <Segmented label="Délai avant le retour au bureau" value={delay} onChange={(v) => patch({ exitDelayMs: Number(v) })} options={DELAYS} />
+      </Row>
+      <Row title="Transition progressive" desc="Passe d'un niveau à l'autre en douceur (une demi-seconde) au lieu d'une bascule immédiate.">
+        <Switch on={settings.fade} onChange={(fade) => patch({ fade })} label="Transition progressive" />
+      </Row>
+      <Row title="Plein écran = jeu" desc="Toute application en plein écran reçoit le niveau Jeu par défaut, même si elle n'est pas dans ta liste.">
+        <Switch on={settings.fullscreenAuto} onChange={(fullscreenAuto) => patch({ fullscreenAuto })} label="Plein écran = jeu" />
+      </Row>
+      {settings.fullscreenAuto && (
+        <div className="excl">
+          <p>Jamais traités comme des jeux :</p>
+          <div className="excl-list">
+            {settings.fullscreenExclusions.map((x) => (
+              <span key={x} className="excl-chip">
+                {x}
+                <button onClick={() => patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.filter((y) => y !== x) }))} aria-label={`Retirer ${x} des exclusions`}>
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+            <span className="excl-add">
+              <input
+                value={draft}
+                placeholder="programme.exe"
+                aria-label="Ajouter une exclusion"
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addExclusion()}
+              />
+              <button onClick={addExclusion} disabled={!draft.trim()} aria-label="Ajouter l'exclusion">
+                <Plus size={13} />
+              </button>
+            </span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SettingsPage({ state, settings, patch, autostart, setAutostart, updater, retryGpu, toast }: Props) {
   const g = state.gpu;
   const copyDiagnostic = async () => {
@@ -151,6 +213,8 @@ export function SettingsPage({ state, settings, patch, autostart, setAutostart, 
           />
         </Row>
       </section>
+
+      <DetectionSection settings={settings} patch={patch} />
 
       <section className="glass group">
         <Row title="Lancer avec Windows" desc="Démarre discrètement dans la zone de notification.">

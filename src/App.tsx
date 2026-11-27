@@ -115,8 +115,8 @@ export function App() {
   }, [toast]);
 
   const preview = useCallback(
-    (on: boolean) => {
-      api.setPreview(on).then(setRuntime).catch(() => toast("Aperçu impossible"));
+    (on: boolean, game?: string | null) => {
+      api.setPreview(on, game).then(setRuntime).catch(() => toast("Aperçu impossible"));
     },
     [toast],
   );
@@ -231,8 +231,8 @@ export function App() {
         </aside>
 
         <main>
-          {tab === "vibrance" && <VibrancePage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} preview={preview} retryGpu={retryGpu} />}
-          {tab === "games" && <GamesPage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} toast={toast} />}
+          {tab === "vibrance" && <VibrancePage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} preview={preview} retryGpu={retryGpu} toast={toast} />}
+          {tab === "games" && <GamesPage settings={settings} gpu={state.gpu} runtime={runtime} patch={patch} preview={preview} toast={toast} />}
           {tab === "settings" && (
             <SettingsPage state={state} settings={settings} patch={patch} autostart={autostart} setAutostart={setAutostart} updater={updater} retryGpu={retryGpu} toast={toast} />
           )}

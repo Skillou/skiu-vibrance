@@ -7,15 +7,26 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
 ## Ce que ça fait
 - Niveau **Bureau** et niveau **Jeu par défaut**, plus un niveau personnalisé par jeu (renommable, avec la vraie icône de son `.exe`).
   Une suppression par erreur s'annule d'un clic.
-- Détection du jeu au premier plan (toutes les 300 ms), sur l'écran du jeu seulement ou sur tous les écrans,
-  y compris les jeux UWP / Xbox (hébergés par `ApplicationFrameHost.exe`).
+- Détection **immédiate** du jeu au premier plan : Windows signale chaque changement de fenêtre
+  (relevé de secours chaque seconde, ou toutes les 300 ms si Windows refuse la surveillance),
+  sur l'écran du jeu seulement ou sur tous les écrans, y compris les jeux UWP / Xbox
+  (hébergés par `ApplicationFrameHost.exe`).
+- **Délai avant le retour au bureau** (aucun à 5 s, 1,5 s par défaut) : un Alt+Tab rapide ne fait
+  pas clignoter les couleurs. **Transition progressive** facultative (une demi-seconde).
+- **Règles de détection** par jeu : titre de fenêtre (pour `javaw.exe`, `launcher.exe`…), dossier
+  d'installation, ou **dossier entier** (tous les programmes d'une bibliothèque Steam, par exemple).
+  La règle la plus précise l'emporte ; une règle désactivée bloque aussi les autres.
+- Mode **« plein écran = jeu »** : toute application en plein écran reçoit le niveau Jeu, sauf les
+  exclusions (navigateurs et lecteurs vidéo par défaut). Depuis l'écran principal, un clic l'ajoute
+  à la liste ou l'exclut.
 - **Reconnexion du pilote** : si le pilote NVIDIA ne répond pas au démarrage (lancement avec Windows)
   ou après sa mise à jour, l'application retente seule (5 s, puis délai doublé jusqu'à 2 min),
   sans redémarrage. Bouton « Réessayer » dans l'interface.
 - **Auto-correction** : toutes les 3 s, le niveau réel du pilote est relu et réappliqué si un jeu
   (plein écran exclusif), un changement de résolution ou le Panneau NVIDIA l'a modifié.
 - Niveaux automatiquement bornés à la plage réelle du pilote (0–100 % en DVC étendu, 50–100 % en DVC classique).
-- **Aperçu** du niveau jeu pendant 12 s, pause, thème clair / sombre / auto.
+- **Aperçu** pendant 12 s du niveau Jeu par défaut ou de celui d'un jeu précis, pause,
+  thème clair / sombre / auto.
 - Zone de notification avec infobulle d'état en direct (jeu détecté, niveau appliqué), lancement
   avec Windows, restauration du niveau Bureau à la fermeture, y compris à la déconnexion ou à l'arrêt
   de Windows et avant l'installation d'une mise à jour.

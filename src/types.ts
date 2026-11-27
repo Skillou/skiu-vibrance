@@ -8,7 +8,14 @@ export interface Game {
   path?: string | null;
   percent?: number | null;
   enabled: boolean;
+  /** Le titre de la fenêtre doit contenir ce texte (jeux lancés par javaw.exe…). */
+  title?: string | null;
+  /** Le programme doit se trouver dans ce dossier. Avec `exe = "*"` : tout le dossier. */
+  folder?: string | null;
 }
+
+/** `exe` d'une règle « tous les programmes d'un dossier ». */
+export const ANY_EXE = "*";
 
 export interface Settings {
   desktop: number;
@@ -20,6 +27,13 @@ export interface Settings {
   closeToTray: boolean;
   theme: Theme;
   autoUpdate: boolean;
+  /** Délai avant le retour au niveau Bureau quand le jeu quitte le premier plan (ms). */
+  exitDelayMs: number;
+  /** Passage progressif d'un niveau à l'autre. */
+  fade: boolean;
+  /** Toute application en plein écran reçoit le niveau Jeu. */
+  fullscreenAuto: boolean;
+  fullscreenExclusions: string[];
 }
 
 /** Modifie les réglages : valeurs directes, ou calculées à partir des réglages les plus récents. */
@@ -46,6 +60,12 @@ export interface Runtime {
   activeGameId?: string | null;
   activeGameName?: string | null;
   previewing: boolean;
+  /** Jeu dont l'aperçu montre le niveau (sinon niveau Jeu par défaut). */
+  previewGameId?: string | null;
+  /** Application en plein écran traitée comme un jeu. */
+  fullscreenApp?: WindowInfo | null;
+  /** Le jeu a quitté le premier plan : retour au bureau à la fin du délai. */
+  leaving?: boolean;
   appliedPercent?: number | null;
   error?: string | null;
 }

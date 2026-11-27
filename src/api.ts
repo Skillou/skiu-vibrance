@@ -20,11 +20,17 @@ const demo = {
       closeToTray: true,
       theme: "auto",
       autoUpdate: true,
+      exitDelayMs: 1500,
+      fade: false,
+      fullscreenAuto: false,
+      fullscreenExclusions: ["chrome.exe", "msedge.exe", "firefox.exe", "vlc.exe"],
       games: [
         { id: "1", name: "Counter-Strike 2", exe: "cs2.exe", percent: 100, enabled: true },
         { id: "2", name: "VALORANT", exe: "VALORANT-Win64-Shipping.exe", percent: 90, enabled: true },
         { id: "3", name: "Apex Legends", exe: "r5apex.exe", percent: null, enabled: true },
         { id: "4", name: "Cyberpunk 2077", exe: "Cyberpunk2077.exe", percent: 70, enabled: false },
+        { id: "5", name: "Minecraft", exe: "javaw.exe", title: "Minecraft", percent: 85, enabled: true },
+        { id: "6", name: "Steam", exe: "*", folder: String.raw`D:\Steam\steamapps\common`, percent: null, enabled: true },
       ],
     },
     gpu: {
@@ -47,7 +53,8 @@ const demo = {
 function demoRuntime(): Runtime {
   const s = demo.state.settings;
   const rt = demo.state.runtime;
-  return { ...rt, appliedPercent: rt.previewing ? s.gameDefault : s.desktop };
+  const g = s.games.find((x) => x.id === rt.previewGameId);
+  return { ...rt, appliedPercent: rt.previewing ? (g?.percent ?? s.gameDefault) : s.desktop };
 }
 
 const iconCache = new Map<string, Promise<string | null>>();
@@ -66,9 +73,11 @@ export const api = {
     demo.state.settings = structuredClone(settings);
     return demoRuntime();
   },
-  async setPreview(on: boolean): Promise<Runtime> {
-    if (isTauri) return invoke<Runtime>("set_preview", { on });
+  /** Aperçu du niveau Jeu par défaut, ou de celui du jeu `game` (identifiant). */
+  async setPreview(on: boolean, game?: string | null): Promise<Runtime> {
+    if (isTauri) return invoke<Runtime>("set_preview", { on, game: game ?? null });
     demo.state.runtime.previewing = on;
+    demo.state.runtime.previewGameId = on ? (game ?? null) : null;
     return demoRuntime();
   },
   /** Nouvelle tentative de connexion au pilote NVIDIA. */
@@ -103,6 +112,11 @@ export const api = {
   async pickExe(): Promise<Picked | null> {
     if (isTauri) return invoke<Picked | null>("pick_exe");
     return { name: "Fortnite", exe: "FortniteClient-Win64-Shipping.exe", path: "C:\\Games\\Fortnite" };
+  },
+  /** Choix d'un dossier de jeux (tous les programmes qu'il contient). */
+  async pickFolder(): Promise<string | null> {
+    if (isTauri) return invoke<string | null>("pick_folder");
+    return String.raw`D:\Jeux\Epic Games`;
   },
   /** Icône d'un .exe en data URL PNG (mise en cache : une seule extraction par chemin). */
   exeIcon(path: string): Promise<string | null> {

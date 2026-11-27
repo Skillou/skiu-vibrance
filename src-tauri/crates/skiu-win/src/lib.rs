@@ -10,6 +10,8 @@
 use skiu_core::{Dvc, Fg, GpuInfo, Sys, WindowInfo};
 
 #[cfg(any(windows, skiu_typecheck))]
+mod foreground;
+#[cfg(any(windows, skiu_typecheck))]
 mod icon;
 #[cfg(any(windows, skiu_typecheck))]
 mod nvapi;
@@ -89,6 +91,20 @@ pub fn on_session_end(f: impl Fn() + Send + Sync + 'static) {
     session::watch(f);
     #[cfg(not(any(windows, skiu_typecheck)))]
     let _ = f;
+}
+
+/// Appelle `f` a chaque changement de fenetre au premier plan. Renvoie faux si la
+/// surveillance est impossible (il faut alors relever la fenetre plus souvent).
+pub fn on_foreground_change(f: impl Fn() + Send + Sync + 'static) -> bool {
+    #[cfg(any(windows, skiu_typecheck))]
+    {
+        foreground::watch(f)
+    }
+    #[cfg(not(any(windows, skiu_typecheck)))]
+    {
+        let _ = f;
+        false
+    }
 }
 
 /// Icone d'un executable sous forme de `data:image/png;base64,...`, prete pour une balise `<img>`.

@@ -1,6 +1,6 @@
 use skiu_core::{Fg, Sys, WindowInfo};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, BOOL, HWND, LPARAM},
+    Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT},
     Graphics::{
         Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
         Gdi::{
@@ -12,8 +12,8 @@ use windows_sys::Win32::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     },
 };
 
@@ -69,6 +69,40 @@ unsafe fn window_title(hwnd: HWND) -> String {
     let mut buf = vec![0u16; len as usize + 1];
     let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Fenetres du bureau et de la barre des taches : elles couvrent l'ecran sans etre
+/// des applications en plein ecran.
+const SHELL_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
+
+unsafe fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Vrai si la fenetre couvre tout son ecran (plein ecran exclusif ou sans bordure).
+unsafe fn is_fullscreen(hwnd: HWND) -> bool {
+    if IsIconic(hwnd) != 0 || SHELL_CLASSES.contains(&class_name(hwnd).as_str()) {
+        return false;
+    }
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = core::mem::zeroed();
+    info.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
+    let mut rect: RECT = core::mem::zeroed();
+    if monitor.is_null()
+        || GetMonitorInfoW(monitor, &mut info) == 0
+        || GetWindowRect(hwnd, &mut rect) == 0
+    {
+        return false;
+    }
+    let m = info.rcMonitor;
+    rect.left <= m.left && rect.top <= m.top && rect.right >= m.right && rect.bottom >= m.bottom
 }
 
 unsafe fn monitor_name(hwnd: HWND) -> Option<String> {
@@ -154,6 +188,8 @@ impl Sys for WinSys {
             Some(Fg {
                 exe: file_name(&path),
                 monitor: monitor_name(hwnd),
+                title: window_title(hwnd),
+                fullscreen: is_fullscreen(hwnd),
                 path: Some(path),
             })
         }

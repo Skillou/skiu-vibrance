@@ -4,7 +4,9 @@ use std::{
 };
 
 use crate::{
-    model::{DisplayId, Game, GpuInfo, Runtime, Scope, Settings, WindowInfo},
+    model::{
+        DisplayId, Fg, Game, GpuInfo, Runtime, Scope, Settings, WindowInfo, NEVER_FULLSCREEN_GAMES,
+    },
     traits::{Dvc, Sys},
 };
 
@@ -27,6 +29,42 @@ pub const RELOAD_AFTER: Duration = Duration::from_secs(10);
 pub const RELOAD_FIRST: Duration = Duration::from_secs(5);
 /// Delai maximal entre deux rechargements.
 pub const RELOAD_MAX: Duration = Duration::from_secs(120);
+/// Duree d'une transition progressive d'un niveau a l'autre.
+pub const FADE_TIME: Duration = Duration::from_millis(500);
+/// Intervalle entre deux paliers d'une transition progressive.
+pub const FADE_STEP: Duration = Duration::from_millis(30);
+/// Attente minimale entre deux cycles (evite de tourner a vide pres d'une echeance).
+const MIN_WAIT: Duration = Duration::from_millis(5);
+
+/// Transition progressive en cours sur un ecran.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    from: i32,
+    to: i32,
+    start: Instant,
+}
+
+impl Fade {
+    fn at(&self, now: Instant) -> i32 {
+        let t = (now.duration_since(self.start).as_secs_f64() / FADE_TIME.as_secs_f64()).min(1.0);
+        self.from + ((self.to - self.from) as f64 * t).round() as i32
+    }
+}
+
+/// Origine du niveau « en jeu » : un jeu de la liste, ou une application en plein ecran.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    Game(String),
+    Fullscreen(WindowInfo),
+}
+
+/// Dernier jeu vu au premier plan : il garde son niveau pendant le delai de sortie.
+#[derive(Debug, Clone)]
+struct Held {
+    source: Source,
+    monitor: Option<String>,
+    seen: Instant,
+}
 
 /// Pilote provisoire pendant un rechargement (l'ancien doit etre libere avant
 /// de charger le nouveau, sinon Windows rendrait la meme DLL deja chargee).
@@ -57,6 +95,10 @@ pub struct Engine {
     applied: HashMap<DisplayId, i32>,
     runtime: Runtime,
     preview_until: Option<Instant>,
+    /// Jeu dont l'apercu montre le niveau (`None` : niveau « en jeu » par defaut).
+    preview_game: Option<String>,
+    held: Option<Held>,
+    fades: HashMap<DisplayId, Fade>,
     dirty_at: Option<Instant>,
     last_error: Option<String>,
     last_resync: Option<Instant>,
@@ -81,8 +123,25 @@ pub struct Engine {
 /// Jeu detecte au premier plan (ou apercu), avec le niveau a appliquer.
 struct GameHit {
     game: Option<Game>,
+    fullscreen: Option<WindowInfo>,
     percent: i32,
     monitor: Option<String>,
+    /// Le jeu n'est plus au premier plan : niveau garde pendant le delai de sortie.
+    leaving: bool,
+}
+
+/// Nom lisible d'une application en plein ecran : son titre s'il est court, sinon son fichier.
+fn app_name(w: &WindowInfo) -> String {
+    let t = w.title.trim();
+    if !t.is_empty() && t.chars().count() <= 40 {
+        return t.to_string();
+    }
+    let exe = w.exe.as_str();
+    exe.len()
+        .checked_sub(4)
+        .filter(|&n| n > 0 && exe.is_char_boundary(n) && exe[n..].eq_ignore_ascii_case(".exe"))
+        .map_or(exe, |n| &exe[..n])
+        .to_string()
 }
 
 impl Engine {
@@ -97,6 +156,9 @@ impl Engine {
             applied: HashMap::new(),
             runtime: Runtime::default(),
             preview_until: None,
+            preview_game: None,
+            held: None,
+            fades: HashMap::new(),
             dirty_at: None,
             last_error: None,
             last_resync: None,
@@ -199,6 +261,7 @@ impl Engine {
         self.suspended = on;
         if on {
             self.preview_until = None;
+            self.preview_game = None;
         }
         self.step(now);
         self.runtime.clone()
@@ -261,7 +324,7 @@ impl Engine {
                 .settings
                 .games
                 .iter()
-                .find(|o| o.exe.eq_ignore_ascii_case(&g.exe))
+                .find(|o| o.id == g.id)
                 .and_then(|o| o.path.clone());
         }
         self.settings = settings;
@@ -271,10 +334,35 @@ impl Engine {
         self.runtime.clone()
     }
 
-    pub fn set_preview(&mut self, on: bool, now: Instant) -> Runtime {
+    /// Apercu du niveau « en jeu » par defaut, ou de celui du jeu `game` (identifiant).
+    pub fn set_preview(&mut self, on: bool, game: Option<String>, now: Instant) -> Runtime {
         self.preview_until = if on { Some(now + PREVIEW_MAX) } else { None };
+        self.preview_game = if on { game } else { None };
         self.step(now);
         self.runtime.clone()
+    }
+
+    /// Delai avant le prochain cycle utile, au plus `max` : plus court pendant une
+    /// transition progressive, pour revenir au bureau a la fin du delai de sortie,
+    /// a la fin de l'apercu ou pour enregistrer les reglages.
+    pub fn next_tick(&self, now: Instant, max: Duration) -> Duration {
+        let mut wait = max;
+        if !self.fades.is_empty() {
+            wait = wait.min(FADE_STEP);
+        }
+        if self.runtime.leaving {
+            if let Some(h) = &self.held {
+                let end = h.seen + Duration::from_millis(self.settings.exit_delay_ms.into());
+                wait = wait.min(end.saturating_duration_since(now));
+            }
+        }
+        if let Some(t) = self.preview_until {
+            wait = wait.min(t.saturating_duration_since(now));
+        }
+        if let Some(t) = self.dirty_at {
+            wait = wait.min((t + SAVE_DEBOUNCE).saturating_duration_since(now));
+        }
+        wait.max(MIN_WAIT)
     }
 
     /// Un cycle de surveillance. Renvoie l'etat courant et s'il a change.
@@ -335,6 +423,7 @@ impl Engine {
             let _ = self.dvc.set_percent(d, target);
         }
         self.applied.clear();
+        self.fades.clear();
     }
 
     /// Oublie les niveaux que le pilote n'a plus (modifies par un jeu, le Panneau NVIDIA,
@@ -351,50 +440,180 @@ impl Engine {
         }
     }
 
+    /// Programme exclu du mode « plein ecran = jeu » (Windows lui-meme ou choix de l'utilisateur).
+    fn fullscreen_excluded(&self, exe: &str) -> bool {
+        let exe = exe.to_lowercase();
+        NEVER_FULLSCREEN_GAMES.contains(&exe.as_str())
+            || self.settings.fullscreen_exclusions.contains(&exe)
+    }
+
+    /// Jeu correspondant a la fenetre au premier plan. La regle la plus precise l'emporte
+    /// (a egalite, la premiere de la liste) ; si elle est desactivee, aucun niveau « en jeu »,
+    /// pas meme celui du mode plein ecran : l'utilisateur a choisi d'ignorer ce programme.
+    fn detect(&mut self, fg: &Fg, now: Instant) -> Option<Source> {
+        let best = self
+            .settings
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.matches(fg))
+            .max_by_key(|&(i, g)| (g.specificity(), std::cmp::Reverse(i)))
+            .map(|(i, _)| i);
+        if let Some(i) = best {
+            let entry = &mut self.settings.games[i];
+            if !entry.enabled {
+                return None;
+            }
+            // Jeu ajoute sans chemin : on retient celui du processus (sert a afficher son icone).
+            let learned = !entry.any_exe() && entry.path.is_none() && fg.path.is_some();
+            if learned {
+                entry.path = fg.path.clone();
+            }
+            let id = entry.id.clone();
+            if learned {
+                self.mark_engine_change(now);
+            }
+            return Some(Source::Game(id));
+        }
+        (self.settings.fullscreen_auto && fg.fullscreen && !self.fullscreen_excluded(&fg.exe)).then(
+            || {
+                Source::Fullscreen(WindowInfo {
+                    exe: fg.exe.clone(),
+                    title: fg.title.clone(),
+                    path: fg.path.clone(),
+                })
+            },
+        )
+    }
+
+    /// Niveau a appliquer pour un jeu retenu, d'apres les reglages actuels (le jeu a pu
+    /// etre desactive, retire ou exclu depuis).
+    fn hit_for(&self, held: &Held, leaving: bool) -> Option<GameHit> {
+        let (game, fullscreen) = match &held.source {
+            Source::Game(id) => {
+                let g = self
+                    .settings
+                    .games
+                    .iter()
+                    .find(|g| &g.id == id && g.enabled)?;
+                (Some(g.clone()), None)
+            }
+            Source::Fullscreen(w) => {
+                if !self.settings.fullscreen_auto || self.fullscreen_excluded(&w.exe) {
+                    return None;
+                }
+                (None, Some(w.clone()))
+            }
+        };
+        let percent = game
+            .as_ref()
+            .and_then(|g| g.percent)
+            .unwrap_or(self.settings.game_default);
+        Some(GameHit {
+            game,
+            fullscreen,
+            percent,
+            monitor: held.monitor.clone(),
+            leaving,
+        })
+    }
+
     fn matching_game(&mut self, now: Instant) -> Option<GameHit> {
         if let Some(t) = self.preview_until {
             // La pause (y compris depuis la zone de notification) interrompt l'apercu.
             if now >= t || self.settings.paused || self.suspended {
                 self.preview_until = None;
+                self.preview_game = None;
             }
         }
         if self.preview_until.is_some() {
+            let percent = self
+                .preview_game
+                .as_ref()
+                .and_then(|id| self.settings.games.iter().find(|g| &g.id == id))
+                .and_then(|g| g.percent)
+                .unwrap_or(self.settings.game_default);
             return Some(GameHit {
                 game: None,
-                percent: self.settings.game_default,
+                fullscreen: None,
+                percent,
                 monitor: None,
+                leaving: false,
             });
         }
         if self.settings.paused || self.suspended {
+            self.held = None;
             return None;
         }
-        let fg = self.sys.foreground()?;
-        let entry = self
-            .settings
-            .games
-            .iter_mut()
-            .find(|g| g.enabled && g.exe.eq_ignore_ascii_case(&fg.exe))?;
-        // Jeu ajoute sans chemin : on retient celui du processus (sert a afficher son icone).
-        let learned = entry.path.is_none() && fg.path.is_some();
-        if learned {
-            entry.path = fg.path.clone();
+        let fg = self.sys.foreground();
+        if let Some(fg) = fg {
+            if let Some(source) = self.detect(&fg, now) {
+                let held = Held {
+                    source,
+                    monitor: fg.monitor,
+                    seen: now,
+                };
+                let hit = self.hit_for(&held, false);
+                self.held = Some(held);
+                return hit;
+            }
         }
-        let game = entry.clone();
-        if learned {
-            self.mark_engine_change(now);
+        // Plus de jeu au premier plan : le dernier garde son niveau pendant le delai de
+        // sortie, pour qu'un Alt+Tab rapide ne fasse pas clignoter les couleurs.
+        let delay = Duration::from_millis(self.settings.exit_delay_ms.into());
+        let kept = self
+            .held
+            .as_ref()
+            .filter(|h| now.duration_since(h.seen) < delay)
+            .and_then(|h| self.hit_for(h, true));
+        if kept.is_none() {
+            self.held = None;
         }
-        let percent = game.percent.unwrap_or(self.settings.game_default);
-        Some(GameHit {
-            game: Some(game),
-            percent,
-            monitor: fg.monitor,
-        })
+        kept
+    }
+
+    /// Niveau a ecrire sur l'ecran `d` pour aller vers `target`, progressivement si
+    /// la transition est activee.
+    fn fade_value(&mut self, d: DisplayId, target: i32, now: Instant) -> i32 {
+        if let Some(f) = self.fades.get(&d).copied() {
+            if f.to == target {
+                let v = f.at(now);
+                if v == target {
+                    self.fades.remove(&d);
+                }
+                return v;
+            }
+        }
+        // Nouvelle cible : on part du niveau actuel (eventuellement en pleine transition).
+        self.fades.remove(&d);
+        match self.applied.get(&d) {
+            Some(&cur) if cur != target => {
+                self.fades.insert(
+                    d,
+                    Fade {
+                        from: cur,
+                        to: target,
+                        start: now,
+                    },
+                );
+                cur
+            }
+            _ => target,
+        }
     }
 
     fn step(&mut self, now: Instant) {
         let hit = self.matching_game(now);
         let displays = self.dvc.displays();
         self.applied.retain(|d, _| displays.contains(d));
+        // Pas de transition pendant l'installation d'une mise a jour : le niveau bureau
+        // doit etre en place avant la fermeture imposee par l'installateur.
+        let fade = self.settings.fade && !self.suspended;
+        if fade {
+            self.fades.retain(|d, _| displays.contains(d));
+        } else {
+            self.fades.clear();
+        }
 
         // Ecran cible quand le reglage « seulement l'ecran du jeu » est actif.
         let game_display = match (&hit, self.settings.scope) {
@@ -415,10 +634,15 @@ impl Engine {
                 Some(h) if game_display.is_none() || game_display == Some(d) => h.percent,
                 _ => self.settings.desktop,
             };
-            if self.applied.get(&d) != Some(&target) {
-                match self.dvc.set_percent(d, target) {
+            let value = if fade {
+                self.fade_value(d, target, now)
+            } else {
+                target
+            };
+            if self.applied.get(&d) != Some(&value) {
+                match self.dvc.set_percent(d, value) {
                     Ok(()) => {
-                        self.applied.insert(d, target);
+                        self.applied.insert(d, value);
                     }
                     Err(e) => failure = Some(e),
                 }
@@ -433,19 +657,27 @@ impl Engine {
         self.last_error = failure;
 
         // Niveau affiche : celui de l'ecran du jeu s'il est cible, sinon le premier ecran.
+        // Pendant une transition, c'est le niveau vise (l'interface n'a pas a suivre chaque palier).
         let shown = game_display.or_else(|| displays.first().copied());
+        let applied_percent = shown.and_then(|d| {
+            self.fades
+                .get(&d)
+                .map(|f| f.to)
+                .or_else(|| self.applied.get(&d).copied())
+        });
 
+        let game = hit.as_ref().and_then(|h| h.game.as_ref());
+        let fullscreen = hit.as_ref().and_then(|h| h.fullscreen.clone());
         self.runtime = Runtime {
-            active_game_id: hit
-                .as_ref()
-                .and_then(|h| h.game.as_ref())
-                .map(|g| g.id.clone()),
-            active_game_name: hit
-                .as_ref()
-                .and_then(|h| h.game.as_ref())
-                .map(|g| g.name.clone()),
+            active_game_id: game.map(|g| g.id.clone()),
+            active_game_name: game
+                .map(|g| g.name.clone())
+                .or_else(|| fullscreen.as_ref().map(app_name)),
             previewing: self.preview_until.is_some(),
-            applied_percent: shown.and_then(|d| self.applied.get(&d)).copied(),
+            preview_game_id: self.preview_until.and(self.preview_game.clone()),
+            fullscreen_app: fullscreen,
+            leaving: hit.as_ref().is_some_and(|h| h.leaving),
+            applied_percent,
             error: self.last_error.clone(),
         };
     }
@@ -454,7 +686,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Fg, WindowInfo};
+    use crate::model::{WindowInfo, ANY_EXE};
     use std::sync::{Arc, Mutex};
 
     struct Log {
@@ -533,6 +765,7 @@ mod tests {
             path: None,
             percent,
             enabled: true,
+            ..Game::default()
         }
     }
 
@@ -541,6 +774,7 @@ mod tests {
             exe: exe.into(),
             path: None,
             monitor: Some(monitor.into()),
+            ..Fg::default()
         })
     }
 
@@ -554,6 +788,7 @@ mod tests {
             desktop: 50,
             game_default: 80,
             games,
+            exit_delay_ms: 0,
             ..Settings::default()
         };
         let e = Engine::new(
@@ -644,7 +879,7 @@ mod tests {
     fn pausing_cancels_preview() {
         let (mut e, log) = setup(vec![]);
         let t = Instant::now();
-        e.set_preview(true, t);
+        e.set_preview(true, None, t);
         take(&log);
         let mut s = e.settings().clone();
         s.paused = true;
@@ -705,7 +940,7 @@ mod tests {
         let t = Instant::now();
         e.tick(t);
         take(&log);
-        let rt = e.set_preview(true, t);
+        let rt = e.set_preview(true, None, t);
         assert!(rt.previewing);
         assert_eq!(take(&log), vec![(1, 80), (2, 80)]);
 
@@ -884,6 +1119,7 @@ mod tests {
             exe: "cs2.exe".into(),
             path: Some(r"D:\Steam\cs2.exe".into()),
             monitor: None,
+            ..Fg::default()
         });
         e.tick(Instant::now());
         assert!(e.take_engine_changes());
@@ -933,7 +1169,7 @@ mod tests {
         let t = Instant::now();
         log.lock().unwrap().fg = fg("cs2.exe", "\\\\.\\DISPLAY1");
         e.tick(t);
-        e.set_preview(true, t);
+        e.set_preview(true, None, t);
         take(&log);
         let rt = e.set_suspended(true, t);
         assert!(!rt.previewing && rt.active_game_id.is_none());
@@ -1027,5 +1263,319 @@ mod tests {
         log.lock().unwrap().fail = false;
         e.tick(t + Duration::from_secs(1));
         assert!(!e.driver_needs_reload(t + RELOAD_AFTER * 3));
+    }
+
+    fn set_fg(log: &Arc<Mutex<Log>>, fg: Option<Fg>) {
+        log.lock().unwrap().fg = fg;
+    }
+
+    fn with(mut e: Engine, f: impl FnOnce(&mut Settings), t: Instant) -> Engine {
+        let mut s = e.settings().clone();
+        f(&mut s);
+        e.update_settings(s, t);
+        // Enregistrement considere comme fait : ne fausse pas `next_tick`.
+        e.flush();
+        e
+    }
+
+    #[test]
+    fn exit_delay_keeps_game_level_during_quick_alt_tab() {
+        let (e, log) = setup(vec![game("cs2.exe", Some(100))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.exit_delay_ms = 1000, t);
+        set_fg(&log, fg("cs2.exe", "\\\\.\\DISPLAY1"));
+        e.tick(t);
+        take(&log);
+        set_fg(&log, fg("discord.exe", "\\\\.\\DISPLAY1"));
+        let (rt, _) = e.tick(t + Duration::from_millis(300));
+        assert!(
+            take(&log).is_empty(),
+            "pas de retour au bureau pendant le delai"
+        );
+        assert!(rt.leaving);
+        assert_eq!(rt.active_game_name.as_deref(), Some("cs2"));
+        let wait = e.next_tick(t + Duration::from_millis(300), Duration::from_secs(1));
+        assert_eq!(wait, Duration::from_millis(700), "reveil a la fin du delai");
+        // Retour au jeu avant la fin : rien n'a bouge.
+        set_fg(&log, fg("cs2.exe", "\\\\.\\DISPLAY1"));
+        let (rt, _) = e.tick(t + Duration::from_millis(600));
+        assert!(!rt.leaving);
+        set_fg(&log, None);
+        e.tick(t + Duration::from_millis(1200));
+        assert!(
+            take(&log).is_empty(),
+            "le delai repart du dernier passage au jeu"
+        );
+        let (rt, _) = e.tick(t + Duration::from_millis(1600));
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+        assert!(!rt.leaving && rt.active_game_name.is_none());
+    }
+
+    #[test]
+    fn exit_delay_switches_immediately_to_another_game_or_on_pause() {
+        let (e, log) = setup(vec![game("a.exe", Some(70)), game("b.exe", Some(90))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.exit_delay_ms = 5000, t);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t);
+        take(&log);
+        set_fg(&log, fg("b.exe", "x"));
+        e.tick(t + Duration::from_millis(10));
+        assert_eq!(take(&log), vec![(1, 90), (2, 90)]);
+        set_fg(&log, None);
+        e.toggle_pause(t + Duration::from_millis(20));
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)], "la pause n'attend pas");
+    }
+
+    #[test]
+    fn exit_delay_ends_when_game_is_disabled() {
+        let (e, log) = setup(vec![game("a.exe", Some(70))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.exit_delay_ms = 5000, t);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t);
+        set_fg(&log, None);
+        e.tick(t + Duration::from_millis(10));
+        take(&log);
+        let e = with(
+            e,
+            |s| s.games[0].enabled = false,
+            t + Duration::from_millis(20),
+        );
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+        assert!(e.runtime().active_game_id.is_none());
+    }
+
+    #[test]
+    fn fade_steps_progressively_then_settles() {
+        let (e, log) = setup(vec![game("a.exe", Some(100))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.fade = true, t);
+        e.tick(t);
+        take(&log);
+        set_fg(&log, fg("a.exe", "x"));
+        let (rt, _) = e.tick(t);
+        assert!(take(&log).is_empty(), "premier palier = niveau actuel");
+        assert_eq!(
+            rt.applied_percent,
+            Some(100),
+            "l'interface voit le niveau vise"
+        );
+        assert_eq!(e.next_tick(t, Duration::from_secs(1)), FADE_STEP);
+        e.tick(t + FADE_TIME / 2);
+        assert_eq!(take(&log), vec![(1, 75), (2, 75)]);
+        e.tick(t + FADE_TIME);
+        assert_eq!(take(&log), vec![(1, 100), (2, 100)]);
+        assert_eq!(
+            e.next_tick(t + FADE_TIME, Duration::from_secs(1)),
+            Duration::from_secs(1)
+        );
+        // Changement de cible en cours de route : on repart du niveau atteint.
+        set_fg(&log, None);
+        e.tick(t + FADE_TIME * 2);
+        e.tick(t + FADE_TIME * 2 + FADE_TIME / 2);
+        assert_eq!(take(&log), vec![(1, 75), (2, 75)]);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t + FADE_TIME * 3);
+        e.tick(t + FADE_TIME * 4);
+        assert_eq!(take(&log), vec![(1, 100), (2, 100)]);
+    }
+
+    #[test]
+    fn next_tick_wakes_up_for_pending_save() {
+        let (mut e, _) = setup(vec![]);
+        let t = Instant::now();
+        let s = e.settings().clone();
+        e.update_settings(s, t);
+        let max = Duration::from_secs(1);
+        assert_eq!(e.next_tick(t, max), SAVE_DEBOUNCE);
+        e.take_dirty(t + SAVE_DEBOUNCE);
+        assert_eq!(e.next_tick(t + SAVE_DEBOUNCE, max), max);
+    }
+
+    #[test]
+    fn suspended_skips_fade() {
+        let (e, log) = setup(vec![game("a.exe", Some(100))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.fade = true, t);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t);
+        e.tick(t + FADE_TIME / 2);
+        take(&log);
+        // En pleine transition : le niveau bureau est ecrit d'un coup.
+        e.set_suspended(true, t + FADE_TIME / 2);
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+    }
+
+    #[test]
+    fn preview_shows_level_of_chosen_game() {
+        let (mut e, log) = setup(vec![game("a.exe", Some(65)), game("b.exe", None)]);
+        let t = Instant::now();
+        e.tick(t);
+        take(&log);
+        let rt = e.set_preview(true, Some("a.exe".into()), t);
+        assert_eq!(take(&log), vec![(1, 65), (2, 65)]);
+        assert_eq!(rt.preview_game_id.as_deref(), Some("a.exe"));
+        assert!(rt.active_game_id.is_none());
+        e.set_preview(true, Some("b.exe".into()), t);
+        assert_eq!(
+            take(&log),
+            vec![(1, 80), (2, 80)],
+            "jeu sans reglage : niveau par defaut"
+        );
+        let rt = e.set_preview(false, None, t);
+        assert!(rt.preview_game_id.is_none());
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+    }
+
+    fn window(exe: &str, path: &str, title: &str, fullscreen: bool) -> Option<Fg> {
+        Some(Fg {
+            exe: exe.into(),
+            path: Some(path.into()),
+            title: title.into(),
+            fullscreen,
+            monitor: None,
+        })
+    }
+
+    #[test]
+    fn title_and_folder_rules_pick_the_most_precise_game() {
+        let games = vec![
+            game("javaw.exe", Some(60)),
+            Game {
+                id: "mc".into(),
+                name: "Minecraft".into(),
+                exe: "javaw.exe".into(),
+                title: Some("minecraft".into()),
+                percent: Some(90),
+                ..Game::default()
+            },
+            Game {
+                id: "steam".into(),
+                exe: ANY_EXE.into(),
+                folder: Some("D:\\Steam\\steamapps\\common\\".into()),
+                percent: Some(75),
+                ..Game::default()
+            },
+        ];
+        let (mut e, log) = setup(games);
+        let t = Instant::now();
+        assert_eq!(e.settings().games[2].name, "common", "nom tire du dossier");
+        set_fg(
+            &log,
+            window("javaw.exe", "C:\\Java\\javaw.exe", "Minecraft 1.21", false),
+        );
+        assert_eq!(e.tick(t).0.active_game_id.as_deref(), Some("mc"));
+        set_fg(
+            &log,
+            window("javaw.exe", "C:\\Java\\javaw.exe", "IntelliJ", false),
+        );
+        assert_eq!(e.tick(t).0.active_game_id.as_deref(), Some("javaw.exe"));
+        set_fg(
+            &log,
+            window(
+                "hades.exe",
+                "d:/steam/SteamApps/common/Hades/hades.exe",
+                "",
+                false,
+            ),
+        );
+        let (rt, _) = e.tick(t);
+        assert_eq!(rt.active_game_id.as_deref(), Some("steam"));
+        assert_eq!(rt.applied_percent, Some(75));
+        assert!(
+            e.settings().games[2].path.is_none(),
+            "pas de chemin appris pour un dossier"
+        );
+        set_fg(
+            &log,
+            window("x.exe", "D:\\Steam\\steamapps\\commonx\\x.exe", "", false),
+        );
+        assert!(
+            e.tick(t).0.active_game_id.is_none(),
+            "dossier voisin au nom proche"
+        );
+    }
+
+    #[test]
+    fn disabled_precise_rule_wins_over_folder_rule() {
+        let games = vec![
+            Game {
+                id: "steam".into(),
+                exe: ANY_EXE.into(),
+                folder: Some("D:\\Steam".into()),
+                ..Game::default()
+            },
+            Game {
+                enabled: false,
+                ..game("tool.exe", None)
+            },
+        ];
+        let (mut e, log) = setup(games);
+        set_fg(&log, window("tool.exe", "D:\\Steam\\tool.exe", "", true));
+        assert!(e.tick(Instant::now()).0.active_game_id.is_none());
+    }
+
+    #[test]
+    fn fullscreen_mode_treats_unknown_fullscreen_apps_as_games() {
+        let (mut e, log) = setup(vec![]);
+        let t = Instant::now();
+        set_fg(&log, window("hades.exe", "C:\\G\\hades.exe", "Hades", true));
+        assert!(
+            e.tick(t).0.fullscreen_app.is_none(),
+            "mode desactive par defaut"
+        );
+        let mut e = with(e, |s| s.fullscreen_auto = true, t);
+        let (rt, _) = e.tick(t);
+        assert_eq!(rt.active_game_name.as_deref(), Some("Hades"));
+        assert_eq!(
+            rt.fullscreen_app.as_ref().map(|w| w.exe.as_str()),
+            Some("hades.exe")
+        );
+        assert_eq!(rt.applied_percent, Some(80));
+        set_fg(
+            &log,
+            window("hades.exe", "C:\\G\\hades.exe", "Hades", false),
+        );
+        assert!(
+            e.tick(t).0.fullscreen_app.is_none(),
+            "fenetre normale : bureau"
+        );
+        set_fg(
+            &log,
+            window("Chrome.exe", "C:\\c\\chrome.exe", "YouTube", true),
+        );
+        assert!(
+            e.tick(t).0.fullscreen_app.is_none(),
+            "navigateur exclu par defaut"
+        );
+        set_fg(
+            &log,
+            window("explorer.exe", "C:\\Windows\\explorer.exe", "", true),
+        );
+        assert!(
+            e.tick(t).0.fullscreen_app.is_none(),
+            "Windows jamais considere"
+        );
+        set_fg(&log, window("hades.exe", "C:\\G\\hades.exe", "Hades", true));
+        let mut e = with(e, |s| s.fullscreen_exclusions.push(" HADES.EXE ".into()), t);
+        assert!(e.tick(t).0.fullscreen_app.is_none(), "exclusion ajoutee");
+        assert!(e
+            .settings()
+            .fullscreen_exclusions
+            .contains(&"hades.exe".to_string()));
+    }
+
+    #[test]
+    fn listed_game_beats_fullscreen_mode_and_disabled_blocks_it() {
+        let (e, log) = setup(vec![game("hades.exe", Some(95))]);
+        let t = Instant::now();
+        let mut e = with(e, |s| s.fullscreen_auto = true, t);
+        set_fg(&log, window("hades.exe", "C:\\G\\hades.exe", "Hades", true));
+        let (rt, _) = e.tick(t);
+        assert_eq!(rt.applied_percent, Some(95));
+        assert!(rt.fullscreen_app.is_none());
+        let mut e = with(e, |s| s.games[0].enabled = false, t);
+        assert!(e.tick(t).0.active_game_name.is_none());
     }
 }

@@ -26,6 +26,62 @@ fn yes() -> bool {
     true
 }
 
+/// `exe` d'une regle qui accepte n'importe quel programme (dossier ou titre requis).
+pub const ANY_EXE: &str = "*";
+
+/// Delai maximal avant le retour au niveau bureau (ms).
+pub const EXIT_DELAY_MAX: u32 = 10_000;
+
+/// Programmes jamais consideres comme des jeux en mode « plein ecran = jeu »
+/// (bureau, ecran de verrouillage, menus de Windows, l'application elle-meme).
+pub const NEVER_FULLSCREEN_GAMES: &[&str] = &[
+    "explorer.exe",
+    "applicationframehost.exe",
+    "lockapp.exe",
+    "logonui.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "screenclippinghost.exe",
+    "snippingtool.exe",
+    "taskmgr.exe",
+    "skiu-vibrance.exe",
+    "skiu vibrance.exe",
+];
+
+/// Exclusions proposees par defaut pour « plein ecran = jeu » : navigateurs,
+/// lecteurs video et presentations, souvent en plein ecran sans etre des jeux.
+pub fn default_fullscreen_exclusions() -> Vec<String> {
+    [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "opera.exe",
+        "brave.exe",
+        "vlc.exe",
+        "mpc-hc64.exe",
+        "mpc-be64.exe",
+        "potplayermini64.exe",
+        "wmplayer.exe",
+        "microsoft.media.player.exe",
+        "video.ui.exe",
+        "powerpnt.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Dossier compare sans casse, separateurs unifies et sans `\` final.
+fn folder_key(folder: &str) -> String {
+    folder
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Game {
@@ -40,6 +96,80 @@ pub struct Game {
     pub percent: Option<i32>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Le titre de la fenetre doit contenir ce texte (insensible a la casse) :
+    /// distingue les jeux lances par un executable generique (`javaw.exe`...).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Le programme doit se trouver dans ce dossier (ou un sous-dossier) :
+    /// distingue deux `launcher.exe`, ou avec `exe = "*"` tout un dossier de jeux.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            exe: String::new(),
+            path: None,
+            percent: None,
+            enabled: true,
+            title: None,
+            folder: None,
+        }
+    }
+}
+
+impl Game {
+    /// Regle « tout programme » (dossier ou titre seulement).
+    pub fn any_exe(&self) -> bool {
+        self.exe == ANY_EXE
+    }
+
+    /// Vrai si la fenetre au premier plan correspond a ce jeu (actif ou non).
+    pub fn matches(&self, fg: &Fg) -> bool {
+        if !self.any_exe() && !self.exe.eq_ignore_ascii_case(&fg.exe) {
+            return false;
+        }
+        if let Some(t) = &self.title {
+            if !fg.title.to_lowercase().contains(&t.to_lowercase()) {
+                return false;
+            }
+        }
+        if let Some(f) = &self.folder {
+            let Some(path) = &fg.path else {
+                return false;
+            };
+            let p = path.replace('/', "\\").to_lowercase();
+            if !p.starts_with(&format!("{}\\", folder_key(f))) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Precision de la regle : la plus precise l'emporte quand plusieurs correspondent
+    /// (un `launcher.exe` d'un dossier donne passe avant un `launcher.exe` quelconque).
+    pub fn specificity(&self) -> u8 {
+        u8::from(!self.any_exe()) * 4
+            + u8::from(self.folder.is_some()) * 2
+            + u8::from(self.title.is_some())
+    }
+
+    /// Cle d'unicite : meme programme, meme titre et meme dossier.
+    fn rule_key(&self) -> String {
+        let mut key = self.exe.to_lowercase();
+        if let Some(t) = &self.title {
+            key.push('|');
+            key.push_str(&t.to_lowercase());
+        }
+        if let Some(f) = &self.folder {
+            key.push('@');
+            key.push_str(&folder_key(f));
+        }
+        key
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +187,15 @@ pub struct Settings {
     pub theme: Theme,
     /// Recherche une nouvelle version au demarrage.
     pub auto_update: bool,
+    /// Delai (ms) avant de revenir au niveau bureau quand le jeu quitte le premier plan :
+    /// un Alt+Tab rapide ne fait pas clignoter les couleurs.
+    pub exit_delay_ms: u32,
+    /// Passage progressif d'un niveau a l'autre plutot qu'une bascule immediate.
+    pub fade: bool,
+    /// Toute application en plein ecran (hors exclusions) recoit le niveau « en jeu ».
+    pub fullscreen_auto: bool,
+    /// Programmes (`.exe`) exclus du mode « plein ecran = jeu ».
+    pub fullscreen_exclusions: Vec<String>,
 }
 
 impl Default for Settings {
@@ -71,6 +210,10 @@ impl Default for Settings {
             close_to_tray: true,
             theme: Theme::Auto,
             auto_update: true,
+            exit_delay_ms: 1500,
+            fade: false,
+            fullscreen_auto: false,
+            fullscreen_exclusions: default_fullscreen_exclusions(),
         }
     }
 }
@@ -80,13 +223,39 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.desktop = self.desktop.clamp(0, 100);
         self.game_default = self.game_default.clamp(0, 100);
+        self.exit_delay_ms = self.exit_delay_ms.min(EXIT_DELAY_MAX);
+        let mut excl: Vec<String> = Vec::new();
+        for x in &self.fullscreen_exclusions {
+            let x = x.trim().to_lowercase();
+            if !x.is_empty() && !excl.contains(&x) {
+                excl.push(x);
+            }
+        }
+        self.fullscreen_exclusions = excl;
+        let clean = |v: &mut Option<String>| {
+            *v = v
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
+        };
         for g in &mut self.games {
             g.exe = g.exe.trim().to_string();
+            clean(&mut g.title);
+            clean(&mut g.folder);
+            if let Some(f) = &mut g.folder {
+                // `C:\Jeux\` et `C:\Jeux` designent le meme dossier ; `C:\` reste tel quel.
+                while f.len() > 3 && (f.ends_with('\\') || f.ends_with('/')) {
+                    f.pop();
+                }
+            }
         }
         let mut seen: Vec<String> = Vec::new();
         self.games.retain(|g| {
-            let key = g.exe.to_lowercase();
-            if key.is_empty() || seen.contains(&key) {
+            let key = g.rule_key();
+            // « Tout programme » sans dossier ni titre engloberait tout : refuse.
+            let unbounded = g.any_exe() && g.title.is_none() && g.folder.is_none();
+            if g.exe.is_empty() || unbounded || seen.contains(&key) {
                 false
             } else {
                 seen.push(key);
@@ -98,11 +267,20 @@ impl Settings {
             g.percent = g.percent.map(|p| p.clamp(0, 100));
             g.name = g.name.trim().to_string();
             if g.name.is_empty() {
-                g.name = strip_exe(&g.exe).to_string();
+                g.name = if g.any_exe() {
+                    g.folder
+                        .as_deref()
+                        .and_then(|f| f.rsplit(['\\', '/']).find(|s| !s.is_empty()))
+                        .or(g.title.as_deref())
+                        .unwrap_or("Jeux")
+                        .to_string()
+                } else {
+                    strip_exe(&g.exe).to_string()
+                };
             }
             // L'interface retrouve un jeu par son identifiant : il doit etre unique.
             if g.id.is_empty() || ids.contains(&g.id) {
-                let mut id = g.exe.to_lowercase();
+                let mut id = g.rule_key();
                 while ids.contains(&id) {
                     id.push('_');
                 }
@@ -200,16 +378,25 @@ pub struct Runtime {
     pub active_game_id: Option<String>,
     pub active_game_name: Option<String>,
     pub previewing: bool,
+    /// Jeu dont le niveau est montre par l'apercu (`None` : niveau « en jeu » par defaut).
+    pub preview_game_id: Option<String>,
+    /// Application en plein ecran traitee comme un jeu (mode « plein ecran = jeu »).
+    pub fullscreen_app: Option<WindowInfo>,
+    /// Le jeu a quitte le premier plan : retour au bureau a la fin du delai de sortie.
+    pub leaving: bool,
     /// Niveau actuellement applique au premier ecran.
     pub applied_percent: Option<i32>,
     pub error: Option<String>,
 }
 
 /// Fenetre au premier plan.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Fg {
     pub exe: String,
     pub path: Option<String>,
+    pub title: String,
+    /// La fenetre couvre tout son ecran (plein ecran exclusif ou fenetre sans bordure).
+    pub fullscreen: bool,
     /// Nom de l'ecran Windows (`\\.\DISPLAY1`).
     pub monitor: Option<String>,
 }
@@ -265,6 +452,7 @@ mod tests {
             path: None,
             percent: p,
             enabled: true,
+            ..Game::default()
         };
         let mut s = Settings {
             desktop: 250,
@@ -287,6 +475,7 @@ mod tests {
             path: None,
             percent: None,
             enabled: true,
+            ..Game::default()
         };
         let mut s = Settings {
             games: vec![
@@ -321,6 +510,7 @@ mod tests {
             path: None,
             percent: Some(10),
             enabled: true,
+            ..Game::default()
         });
         s.sanitize();
         s.clamp_to(50, 100);
@@ -346,5 +536,70 @@ mod tests {
             s.auto_update,
             "anciens reglages : mises a jour actives par defaut"
         );
+        assert_eq!(s.exit_delay_ms, 1500);
+        assert!(!s.fullscreen_auto);
+        assert!(s.fullscreen_exclusions.iter().any(|x| x == "chrome.exe"));
+    }
+
+    #[test]
+    fn sanitize_keeps_distinct_rules_and_drops_unbounded_ones() {
+        let g = |exe: &str, title: Option<&str>, folder: Option<&str>| Game {
+            exe: exe.into(),
+            title: title.map(Into::into),
+            folder: folder.map(Into::into),
+            ..Game::default()
+        };
+        let mut s = Settings {
+            exit_delay_ms: 99_999,
+            fullscreen_exclusions: vec![" VLC.exe".into(), "vlc.exe".into(), " ".into()],
+            games: vec![
+                g("javaw.exe", None, None),
+                g("javaw.exe", Some("Minecraft"), None),
+                g("JAVAW.EXE", Some(" minecraft "), Some("  ")),
+                g("*", None, None),
+                g("*", None, Some("D:\\Jeux\\")),
+                g("*", None, Some("d:/jeux")),
+                g("*", None, Some("C:\\")),
+            ],
+            ..Settings::default()
+        };
+        s.sanitize();
+        assert_eq!(s.exit_delay_ms, EXIT_DELAY_MAX);
+        assert_eq!(s.fullscreen_exclusions, ["vlc.exe"]);
+        let rules: Vec<(&str, Option<&str>, Option<&str>)> = s
+            .games
+            .iter()
+            .map(|g| (g.exe.as_str(), g.title.as_deref(), g.folder.as_deref()))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                ("javaw.exe", None, None),
+                ("javaw.exe", Some("Minecraft"), None),
+                ("*", None, Some("D:\\Jeux")),
+                ("*", None, Some("C:\\")),
+            ]
+        );
+        assert_eq!(s.games[2].name, "Jeux");
+        assert_eq!(s.games[3].name, "C:");
+        let ids: std::collections::HashSet<&str> = s.games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids.len(), 4, "identifiants uniques");
+    }
+
+    #[test]
+    fn folder_rule_matches_whole_folder_names_only() {
+        let rule = Game {
+            exe: ANY_EXE.into(),
+            folder: Some("C:\\".into()),
+            ..Game::default()
+        };
+        let fg = |p: &str| Fg {
+            exe: "a.exe".into(),
+            path: Some(p.into()),
+            ..Fg::default()
+        };
+        assert!(rule.matches(&fg("c:\\x\\a.exe")), "racine d'un disque");
+        assert!(!rule.matches(&fg("D:\\a.exe")));
+        assert!(!rule.matches(&Fg::default()), "chemin inconnu");
     }
 }

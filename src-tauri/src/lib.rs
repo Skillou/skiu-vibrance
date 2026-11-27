@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
@@ -21,8 +21,36 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
 
-/// Frequence de detection du jeu au premier plan.
+/// Frequence de detection du jeu au premier plan quand Windows ne signale pas
+/// les changements de fenetre.
 const POLL_EVERY: Duration = Duration::from_millis(300);
+/// Releve de securite quand Windows signale les changements de fenetre : rattrape
+/// un passage en plein ecran ou un titre qui change sans changement de fenetre.
+const POLL_WATCHED: Duration = Duration::from_secs(1);
+
+/// Reveil de la surveillance avant la fin de son attente (fenetre au premier plan changee).
+#[derive(Default)]
+struct Wake {
+    pending: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Wake {
+    fn notify(&self) {
+        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.cv.notify_one();
+    }
+
+    /// Attend `timeout`, ou moins si un reveil est demande (meme juste avant l'appel).
+    fn wait(&self, timeout: Duration) {
+        let guard = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut guard, _) = self
+            .cv
+            .wait_timeout_while(guard, timeout, |pending| !*pending)
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = false;
+    }
+}
 
 /// Etat partage entre les commandes, le thread de surveillance et le menu de la zone de notification.
 struct Shared {
@@ -33,6 +61,7 @@ struct Shared {
     /// Derniere ecriture en echec : l'interface n'est prevenue qu'au debut d'une serie d'echecs.
     save_failing: AtomicBool,
     pause_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    wake: Wake,
 }
 
 impl Shared {
@@ -223,17 +252,26 @@ fn update_settings(
         let rt = e.update_settings_seen(settings, rev, Instant::now());
         (rt, e.settings().paused)
     };
+    shared.wake.notify();
     set_pause_check(&shared, paused);
     refresh_tray(&app, &runtime, paused);
     runtime
 }
 
 #[tauri::command]
-fn set_preview(app: AppHandle, shared: State<'_, Arc<Shared>>, on: bool) -> Runtime {
+/// `game` : identifiant du jeu dont l'apercu montre le niveau (sinon niveau par defaut).
+fn set_preview(
+    app: AppHandle,
+    shared: State<'_, Arc<Shared>>,
+    on: bool,
+    game: Option<String>,
+) -> Runtime {
     let (runtime, paused) = {
         let mut e = shared.lock();
-        (e.set_preview(on, Instant::now()), e.settings().paused)
+        (e.set_preview(on, game, Instant::now()), e.settings().paused)
     };
+    // La surveillance recalcule son attente (fin de l'apercu, transition progressive).
+    shared.wake.notify();
     refresh_tray(&app, &runtime, paused);
     runtime
 }
@@ -339,13 +377,36 @@ fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
         settings.games.len(),
         enabled
     ));
+    out.push(format!(
+        "Détection : retour au bureau après {} ms, transition {}, plein écran = jeu {}{}",
+        settings.exit_delay_ms,
+        yes(settings.fade),
+        yes(settings.fullscreen_auto),
+        if settings.fullscreen_auto {
+            format!(" (exclus : {})", settings.fullscreen_exclusions.join(", "))
+        } else {
+            String::new()
+        }
+    ));
     if !settings.games.is_empty() {
         let exes: Vec<String> = settings
             .games
             .iter()
-            .map(|g| match g.percent {
-                Some(p) => format!("{} ({p} %)", g.exe),
-                None => g.exe.clone(),
+            .map(|g| {
+                let mut rule = g.exe.clone();
+                if let Some(t) = &g.title {
+                    rule.push_str(&format!(" [titre « {t} »]"));
+                }
+                if let Some(f) = &g.folder {
+                    rule.push_str(&format!(" [dossier {f}]"));
+                }
+                if let Some(p) = g.percent {
+                    rule.push_str(&format!(" ({p} %)"));
+                }
+                if !g.enabled {
+                    rule.push_str(" désactivé");
+                }
+                rule
             })
             .collect();
         out.push(format!("Jeux : {}", exes.join(", ")));
@@ -354,6 +415,8 @@ fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
         "État : {}{}{}",
         if runtime.previewing {
             "aperçu".to_string()
+        } else if let Some(w) = &runtime.fullscreen_app {
+            format!("plein écran ({})", w.exe)
         } else {
             runtime
                 .active_game_name
@@ -417,6 +480,22 @@ async fn pick_exe(app: AppHandle) -> Option<Picked> {
     .flatten()
 }
 
+/// Choix d'un dossier (regle « tous les programmes de ce dossier »).
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app
+            .dialog()
+            .file()
+            .set_title("Choisir le dossier des jeux")
+            .blocking_pick_folder()?;
+        Some(dir.into_path().ok()?.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Icone d'un executable (data URL PNG), ou `None` si introuvable.
 #[tauri::command]
 async fn exe_icon(path: String) -> Option<String> {
@@ -450,10 +529,20 @@ fn quit_app(app: AppHandle) {
 /// Surveille la fenetre au premier plan, recharge le pilote si besoin
 /// et enregistre les reglages modifies.
 fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
+    let watched = {
+        let shared = shared.clone();
+        skiu_win::on_foreground_change(move || shared.wake.notify())
+    };
+    journal::write(if watched {
+        "Changements de fenetre signales par Windows"
+    } else {
+        "Changements de fenetre non signales : releve toutes les 300 ms"
+    });
+    let poll = if watched { POLL_WATCHED } else { POLL_EVERY };
     std::thread::spawn(move || {
         let mut prev = Runtime::default();
         loop {
-            let (runtime, changed, to_save, paused, engine_changes, gpu) = {
+            let (runtime, changed, to_save, paused, engine_changes, gpu, wait) = {
                 let mut e = shared.lock();
                 let now = Instant::now();
                 let gpu = if e.driver_needs_reload(now) {
@@ -470,6 +559,7 @@ fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
                     e.settings().paused,
                     engine_changes,
                     gpu,
+                    e.next_tick(now, poll),
                 )
             };
             if let Some(info) = gpu {
@@ -487,7 +577,7 @@ fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
             if let Some(s) = to_save {
                 shared.save(&app, &s);
             }
-            std::thread::sleep(POLL_EVERY);
+            shared.wake.wait(wait);
         }
     });
 }
@@ -611,6 +701,7 @@ pub fn run() {
                 save_lock: Mutex::new(()),
                 save_failing: AtomicBool::new(false),
                 pause_item: Mutex::new(None),
+                wake: Wake::default(),
             });
             app.manage(shared.clone());
             build_tray(app.handle(), &shared)?;
@@ -640,6 +731,7 @@ pub fn run() {
             open_logs,
             list_windows,
             pick_exe,
+            pick_folder,
             exe_icon,
             set_autostart,
             quit_app

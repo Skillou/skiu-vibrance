@@ -71,6 +71,7 @@ mod tests {
             path: Some("C:\\x\\cs2.exe".into()),
             percent: Some(90),
             enabled: true,
+            ..Game::default()
         });
         save_settings(&file, &s).unwrap();
         assert_eq!(load_settings(&file), Some(s));
