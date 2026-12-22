@@ -2,6 +2,7 @@
 name = "skiu-win"
 version = "0.8.0"
 edition = "2021"
+rust-version = "1.82"
 
 [dependencies]
 skiu-core = { path = "../skiu-core" }
