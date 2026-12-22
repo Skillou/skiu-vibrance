@@ -20,6 +20,11 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
+      - name: Versions identiques, changelog et feuille de route
+        run: |
+          node scripts/version.mjs --check
+          node scripts/version.mjs --notes
+          node .github/scripts/sync-roadmap.mjs --dry-run
       - run: npm ci
       - name: Interface (TypeScript + build)
         run: npm run build
@@ -50,23 +55,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Versions identiques partout
-        shell: pwsh
-        run: |
-          # Table de hachage : le lockfile contient une cle vide ("") pour le paquet racine.
-          $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
-          $versions = @(
-            (Get-Content package.json -Raw | ConvertFrom-Json).version
-            $lock['version']
-            $lock['packages']['']['version']
-            (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          )
-          foreach ($f in 'src-tauri/Cargo.toml', 'src-tauri/crates/skiu-core/Cargo.toml', 'src-tauri/crates/skiu-win/Cargo.toml') {
-            $versions += [regex]::Match((Get-Content $f -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-          }
-          $unique = @($versions | Sort-Object -Unique)
-          if ($unique.Count -ne 1) { throw "Versions differentes : $($versions -join ', ')" }
 
       - uses: actions/setup-node@v4
         with:

@@ -28,6 +28,14 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
+      # Les nouveautes du changelog s'affichent dans la release et dans l'application.
+      - name: Nouveautes de la version
+        id: notes
+        shell: bash
+        run: |
+          node scripts/version.mjs --check
+          notes="$(node scripts/version.mjs --notes)"
+          { echo "body<<FIN_DES_NOTES"; echo "$notes"; echo "FIN_DES_NOTES"; } >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -46,9 +54,7 @@ jobs:
           # ou github.ref_name vaudrait « main ».
           tagName: v__VERSION__
           releaseName: Skiu Vibrance v__VERSION__
-          releaseBody: |
-            Telecharge `Skiu.Vibrance_*_x64-setup.exe` ci-dessous pour installer.
-            Si Skiu Vibrance est deja installe, il te propose cette version tout seul.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

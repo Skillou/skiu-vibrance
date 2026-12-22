@@ -317,6 +317,24 @@ fn prepare_update(app: AppHandle, shared: State<'_, Arc<Shared>>, on: bool) -> R
     runtime
 }
 
+/// Montre la fenetre pour annoncer une nouvelle version. Renvoie `false` sans rien
+/// ouvrir si un jeu ou une application en plein ecran est au premier plan.
+#[tauri::command]
+fn announce_update(app: AppHandle, shared: State<'_, Arc<Shared>>) -> bool {
+    let visible = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+    if visible {
+        return true;
+    }
+    if shared.lock().user_is_busy() {
+        return false;
+    }
+    journal::write("Nouvelle version disponible : annonce affichee");
+    show_main(&app);
+    true
+}
+
 /// Rapport a copier pour demander de l'aide : version, pilote, ecrans, reglages, journal.
 #[tauri::command]
 fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
@@ -727,6 +745,7 @@ pub fn run() {
             set_preview,
             retry_gpu,
             prepare_update,
+            announce_update,
             diagnostic,
             open_logs,
             list_windows,

@@ -91,6 +91,11 @@ export const api = {
     if (isTauri) return invoke<Runtime>("prepare_update", { on });
     return demoRuntime();
   },
+  /** Montre la fenêtre pour annoncer une mise à jour ; `false` si un jeu est en cours. */
+  async announceUpdate(): Promise<boolean> {
+    if (isTauri) return invoke<boolean>("announce_update");
+    return true;
+  },
   /** Rapport texte (version, pilote, écrans, réglages, journal) à copier pour demander de l'aide. */
   async diagnostic(): Promise<string> {
     if (isTauri) return invoke<string>("diagnostic");

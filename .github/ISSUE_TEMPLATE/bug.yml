@@ -1,0 +1,19 @@
+name: Signaler un bug
+description: Quelque chose ne fonctionne pas comme prévu
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Que se passe-t-il ?
+      description: Ce que tu as fait, ce que tu attendais et ce qui est arrivé. Précise le jeu si c'est lié à un jeu.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic
+      description: "Dans l'application : Réglages, « Copier le diagnostic », puis colle ici. Relis-le avant d'envoyer, cette page est publique."
+      render: text
+    validations:
+      required: true

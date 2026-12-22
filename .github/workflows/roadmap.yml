@@ -1,0 +1,23 @@
+name: Feuille de route
+
+# Cree les jalons et taches de .github/roadmap.json absents de GitHub.
+on:
+  push:
+    branches: [main]
+    paths: [".github/roadmap.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: roadmap
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node .github/scripts/sync-roadmap.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,434 @@
+{
+  "labels": [
+    {
+      "name": "bug",
+      "color": "d73a4a",
+      "description": "Quelque chose ne fonctionne pas"
+    },
+    {
+      "name": "amélioration",
+      "color": "1d76db",
+      "description": "Nouvelle fonction ou amélioration"
+    },
+    {
+      "name": "tests",
+      "color": "0e8a16",
+      "description": "Vérification à faire en conditions réelles"
+    },
+    {
+      "name": "interface",
+      "color": "c5def5",
+      "description": "Fenêtre, zone de notification, textes"
+    },
+    {
+      "name": "moteur",
+      "color": "5319e7",
+      "description": "Détection des jeux et pilote NVIDIA"
+    },
+    {
+      "name": "publication",
+      "color": "fbca04",
+      "description": "Installation, signature, mises à jour, distribution"
+    },
+    {
+      "name": "priorité haute",
+      "color": "b60205",
+      "description": "Bloque la version"
+    }
+  ],
+  "milestones": [
+    {
+      "title": "0.8.0",
+      "description": "Première version publiée : le moteur est fiable et les mises à jour arrivent toutes seules.",
+      "tasks": [
+        {
+          "id": "signing-secrets",
+          "title": "Enregistrer la clé de signature dans les secrets GitHub",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Sans ces secrets, la publication échoue. Sans copie de la clé, plus aucune mise à jour ne sera acceptée par les applications déjà installées.",
+          "done": [
+            "`TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` sont dans les secrets du dépôt",
+            "La clé et son mot de passe sont sauvegardés hors de cet ordinateur"
+          ]
+        },
+        {
+          "id": "test-driver",
+          "title": "Tester la reconnexion du pilote et la fin de session Windows",
+          "labels": [
+            "tests",
+            "moteur",
+            "priorité haute"
+          ],
+          "why": "Ces fonctions ont des tests automatiques mais n'ont pas encore été essayées sur un vrai poste.",
+          "done": [
+            "Lancée avec Windows, l'application trouve le pilote NVIDIA",
+            "Après une mise à jour du pilote, la vibrance fonctionne sans redémarrer l'application",
+            "Le niveau Bureau est rétabli après une déconnexion et après un arrêt"
+          ]
+        },
+        {
+          "id": "test-detection",
+          "title": "Tester la détection dans de vrais jeux",
+          "labels": [
+            "tests",
+            "moteur",
+            "priorité haute"
+          ],
+          "why": "La détection immédiate, le délai de sortie et les règles doivent être vérifiés avec de vrais jeux.",
+          "done": [
+            "Un jeu Steam, un jeu Xbox et un jeu en plein écran exclusif sont détectés",
+            "Un Alt+Tab rapide ne fait pas clignoter les couleurs",
+            "Une règle par titre et une règle par dossier fonctionnent",
+            "Le mode « plein écran = jeu » ignore le navigateur"
+          ]
+        },
+        {
+          "id": "release-0-8",
+          "title": "Publier la version 0.8.0",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Première version téléchargeable, et point de départ des mises à jour automatiques.",
+          "done": [
+            "Le tag `v0.8.0` est poussé et le workflow Release réussit",
+            "L'installateur téléchargé depuis GitHub s'installe et démarre",
+            "`latest.json` est présent dans la release"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "0.9.0",
+      "description": "Bêta : ajouter ses jeux sans effort et tout piloter sans ouvrir la fenêtre.",
+      "tasks": [
+        {
+          "id": "test-update",
+          "title": "Vérifier la mise à jour de 0.8.0 vers 0.9.0",
+          "labels": [
+            "tests",
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Seule une deuxième version publiée permet de tester le parcours complet.",
+          "done": [
+            "La 0.8.0 installée annonce la 0.9.0 au démarrage, avec ses nouveautés",
+            "« Mettre à jour » installe la version et relance l'application, réglages conservés",
+            "Lancée avec Windows, la fenêtre s'ouvre pour l'annonce, mais pas pendant un jeu"
+          ]
+        },
+        {
+          "id": "scan-steam-epic",
+          "title": "Trouver les jeux Steam et Epic installés",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Ajouter ses jeux un par un est long quand on en a beaucoup.",
+          "done": [
+            "Les jeux des deux lanceurs sont listés avec leur nom et leur icône",
+            "On coche ceux à ajouter, sans doublon avec la liste existante",
+            "Un lanceur absent est ignoré sans erreur"
+          ]
+        },
+        {
+          "id": "scan-others",
+          "title": "Trouver les jeux des autres lanceurs",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Même principe pour GOG, Battle.net, Riot, EA, Ubisoft et Xbox.",
+          "done": [
+            "Chaque lanceur installé apparaît dans la même liste",
+            "Un lanceur illisible n'empêche pas de voir les autres"
+          ]
+        },
+        {
+          "id": "drop-exe",
+          "title": "Ajouter un jeu en glissant son .exe ou son raccourci",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "C'est le geste le plus naturel depuis le Bureau.",
+          "done": [
+            "Un `.exe` ou un `.lnk` déposé sur la fenêtre ajoute le jeu",
+            "Un autre type de fichier est refusé avec un message clair"
+          ]
+        },
+        {
+          "id": "games-list",
+          "title": "Rechercher, trier et réordonner les jeux",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "La liste devient difficile à parcourir au-delà d'une dizaine de jeux.",
+          "done": [
+            "Recherche par nom",
+            "Tri par nom ou ordre personnalisé, conservé au redémarrage"
+          ]
+        },
+        {
+          "id": "import-export",
+          "title": "Exporter et importer les réglages",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Utile pour changer d'ordinateur ou partager sa configuration.",
+          "done": [
+            "L'export produit un seul fichier",
+            "L'import demande confirmation avant de remplacer les réglages",
+            "Un fichier invalide ne change rien"
+          ]
+        },
+        {
+          "id": "hotkeys",
+          "title": "Ajouter des raccourcis clavier globaux",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Permet d'ajuster la vibrance sans quitter le jeu.",
+          "done": [
+            "Raccourcis pour la pause et pour augmenter ou baisser le niveau",
+            "Raccourcis modifiables et désactivables",
+            "Un raccourci déjà pris par une autre application est signalé"
+          ]
+        },
+        {
+          "id": "tray",
+          "title": "Enrichir l'icône de la zone de notification",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "L'état doit se lire d'un coup d'œil.",
+          "done": [
+            "Icône différente en jeu, en pause et sans pilote",
+            "Le menu permet de changer le niveau"
+          ]
+        },
+        {
+          "id": "suggest-game",
+          "title": "Proposer d'ajouter un jeu inconnu",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur"
+          ],
+          "why": "Un jeu absent de la liste ne reçoit aucun réglage, et on ne pense pas toujours à l'ajouter.",
+          "done": [
+            "Notification Windows quand une application inconnue passe en plein écran",
+            "« Ne plus proposer » est respecté pour cette application",
+            "Désactivable dans les Réglages"
+          ]
+        },
+        {
+          "id": "window-memory",
+          "title": "Mémoriser la taille et la position de la fenêtre",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "La fenêtre se rouvre aujourd'hui toujours au centre, à la même taille.",
+          "done": [
+            "Taille et position retrouvées au lancement",
+            "La fenêtre reste visible si l'écran a été débranché"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "1.0.0",
+      "description": "Version stable, prête pour le grand public.",
+      "tasks": [
+        {
+          "id": "authenticode",
+          "title": "Signer l'installateur pour Windows",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Sans signature Authenticode, Windows affiche un avertissement SmartScreen à l'installation. Demande un certificat, généralement payant.",
+          "done": [
+            "Le certificat est choisi et obtenu",
+            "L'installateur et l'application sont signés par le workflow Release"
+          ]
+        },
+        {
+          "id": "onboarding",
+          "title": "Accueillir les nouveaux utilisateurs",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Au premier lancement, rien n'explique les niveaux Bureau et Jeu.",
+          "done": [
+            "Un court parcours règle les deux niveaux et ajoute un premier jeu",
+            "On peut le passer",
+            "Un message clair s'affiche sans carte NVIDIA"
+          ]
+        },
+        {
+          "id": "english",
+          "title": "Traduire l'application en anglais",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Indispensable pour toucher un public hors de France.",
+          "done": [
+            "Tous les textes de la fenêtre et de la zone de notification sont traduits",
+            "La langue suit Windows et se change dans les Réglages"
+          ]
+        },
+        {
+          "id": "settings-migration",
+          "title": "Numéroter le format des réglages",
+          "labels": [
+            "moteur"
+          ],
+          "why": "Une version future devra pouvoir changer ce format sans perdre les réglages.",
+          "done": [
+            "Le fichier porte un numéro de format",
+            "Les réglages de la 0.8.0 s'ouvrent, avec un test automatique"
+          ]
+        },
+        {
+          "id": "front-tests",
+          "title": "Tester l'interface automatiquement",
+          "labels": [
+            "tests",
+            "interface"
+          ],
+          "why": "Seule la partie Rust a des tests automatiques.",
+          "done": [
+            "Fusion des réglages et annonce de mise à jour testées",
+            "Ces tests tournent dans la CI"
+          ]
+        },
+        {
+          "id": "license",
+          "title": "Choisir une licence",
+          "labels": [
+            "publication"
+          ],
+          "why": "Le dépôt est public, mais sans licence personne ne sait ce qu'il a le droit de faire du code.",
+          "done": [
+            "Le fichier `LICENSE` est ajouté et cité dans le README"
+          ]
+        },
+        {
+          "id": "winget",
+          "title": "Proposer l'installation avec winget",
+          "labels": [
+            "publication"
+          ],
+          "why": "Installation en une commande : `winget install`.",
+          "done": [
+            "Le paquet est accepté dans le dépôt winget",
+            "La commande est dans le README"
+          ]
+        },
+        {
+          "id": "release-page",
+          "title": "Préparer la page du projet",
+          "labels": [
+            "publication"
+          ],
+          "why": "Le README s'adresse surtout aux développeurs.",
+          "done": [
+            "Captures d'écran et lien de téléchargement en haut du README",
+            "La partie développement est dans un fichier séparé"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "1.1.0",
+      "description": "Au-delà de la vibrance.",
+      "tasks": [
+        {
+          "id": "per-monitor",
+          "title": "Régler le niveau Bureau par écran",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Deux écrans différents n'ont pas besoin du même niveau.",
+          "done": [
+            "Un niveau par écran, retrouvé après un débranchement"
+          ]
+        },
+        {
+          "id": "gamma",
+          "title": "Régler luminosité, contraste et gamma par jeu",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Certains jeux sont trop sombres, même avec la bonne vibrance.",
+          "done": [
+            "Réglages appliqués avec le jeu et rétablis à la sortie, même après un plantage de l'application"
+          ]
+        },
+        {
+          "id": "hue",
+          "title": "Régler la teinte par jeu",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Le pilote NVIDIA permet aussi de régler la teinte.",
+          "done": [
+            "Teinte réglable par jeu et rétablie à la sortie"
+          ]
+        },
+        {
+          "id": "profiles",
+          "title": "Créer des profils",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Pour passer d'un ensemble de réglages à un autre, par exemple compétitif et solo.",
+          "done": [
+            "Créer, renommer, supprimer et activer un profil",
+            "Changement possible depuis la zone de notification"
+          ]
+        },
+        {
+          "id": "schedule",
+          "title": "Changer le niveau Bureau selon l'heure",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Des couleurs plus douces le soir.",
+          "done": [
+            "Plages horaires réglables, sans effet pendant un jeu"
+          ]
+        },
+        {
+          "id": "hdr",
+          "title": "Tenir compte du HDR",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "L'effet de la vibrance sur un écran en HDR doit être étudié.",
+          "done": [
+            "Le comportement en HDR est mesuré et documenté",
+            "L'application prévient ou s'adapte quand le HDR est actif"
+          ]
+        }
+      ]
+    }
+  ]
+}

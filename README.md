@@ -32,9 +32,10 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
   de Windows et avant l'installation d'une mise à jour.
 - **Journal et diagnostic** : `skiu-vibrance.log` (jeux détectés, erreurs du pilote, rechargements),
   bouton « Copier le diagnostic » à joindre à une demande d'aide, et « Ouvrir les journaux ».
-- **Mises à jour automatiques** : vérification au démarrage puis toutes les 6 h, bouton « Rechercher »
-  dans les Réglages et dans le menu de la zone de notification, téléchargement avec progression,
-  installation silencieuse et redémarrage. Les mises à jour sont signées : une version non signée
+- **Mises à jour automatiques** : vérification au démarrage puis toutes les 6 h. Une fenêtre annonce la
+  nouvelle version et ses nouveautés : « Mettre à jour » l'installe et relance l'application,
+  « Plus tard » la repropose au prochain démarrage. Si l'application est réduite dans la zone de
+  notification, l'annonce attend la fin du jeu. Les mises à jour sont signées : une version non signée
   par la clé du projet est refusée.
 - Réglages protégés : un fichier corrompu est conservé en `settings.json.bak` au lieu d'être écrasé
   Une écriture impossible (fichier verrouillé, disque plein) est signalée et retentée automatiquement.
@@ -57,13 +58,21 @@ Double-clique **BUILD.bat**. À la fin, l'installateur `.exe` s'ouvre dans
 Si la clé de signature (voir plus bas) est présente sur la machine, `BUILD.bat` l'utilise et produit
 aussi les fichiers de mise à jour ; sinon il construit l'installateur seul.
 
+## Versions et feuille de route
+Chaque version est un [jalon GitHub](https://github.com/Skillou/skiu-vibrance/milestones) qui regroupe ses tâches :
+**0.8** première version publiée, **0.9** bêta, **1.0** version stable, **1.1** au-delà de la vibrance.
+Ce qui a changé est dans [CHANGELOG.md](CHANGELOG.md).
+
+Pour ajouter une tâche, crée une *issue* dans le bon jalon. Les tâches de départ viennent de
+`.github/roadmap.json` : le workflow **Feuille de route** crée celles qui manquent, sans toucher aux autres.
+`Closes #12` dans un commit poussé sur `main` ferme la tâche 12.
+
 ## Publier une nouvelle version
-1. Monte la version dans `package.json` (puis `npm install` pour `package-lock.json`),
-   `src-tauri/tauri.conf.json` et les trois `Cargo.toml` (`src-tauri/` et ses deux crates).
-   La CI refuse des versions différentes.
-2. Commit, puis `git tag v1.2.3 && git push --follow-tags`.
-3. Le workflow **Release** construit l'installateur signé, publie la release et `latest.json`.
-   Les applications installées proposent la mise à jour d'elles-mêmes.
+1. Au fil du travail, note les nouveautés dans `CHANGELOG.md`, sous « À venir ».
+2. `npm run version:set 0.9.0` écrit la version partout et date la section du changelog.
+3. Commit, puis `git tag v0.9.0` et `git push origin main v0.9.0`.
+4. Le workflow **Release** construit l'installateur signé, publie la release et `latest.json`.
+   Les applications installées annoncent la mise à jour, avec les nouveautés du changelog.
 
 La signature utilise la clé `~/.tauri/skiu-vibrance.key` (et son mot de passe dans
 `skiu-vibrance.key.password`), à enregistrer dans les secrets du dépôt GitHub sous

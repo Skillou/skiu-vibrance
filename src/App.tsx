@@ -1,6 +1,7 @@
 import { ArrowDownCircle, Gamepad2, Minus, Settings2, SlidersHorizontal, Square, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauri, win } from "./api";
+import { UpdateDialog } from "./components/UpdateDialog";
 import { GamesPage } from "./pages/GamesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VibrancePage } from "./pages/VibrancePage";
@@ -146,16 +147,17 @@ export function App() {
   );
 
   // Menu de la zone de notification : « Rechercher les mises à jour… »
-  const checkUpdate = updater.checkNow;
+  const { checkNow: checkUpdate, reopen: reopenUpdate } = updater;
   useEffect(() => {
     const off = api.onCheckUpdate(() => {
       setTab("settings");
+      reopenUpdate();
       checkUpdate(false);
     });
     return () => {
       off.then((f) => f());
     };
-  }, [checkUpdate]);
+  }, [checkUpdate, reopenUpdate]);
 
   // Ctrl+1/2/3 : navigation rapide entre les onglets.
   useEffect(() => {
@@ -213,7 +215,7 @@ export function App() {
             ))}
           </nav>
           {(updater.state.status === "available" || updater.state.status === "downloading" || updater.state.status === "installing") && (
-            <button className="update-pill" onClick={() => setTab("settings")}>
+            <button className="update-pill" onClick={reopenUpdate}>
               <ArrowDownCircle size={16} />
               <span>
                 <strong>Mise à jour {updater.state.version}</strong>
@@ -238,6 +240,8 @@ export function App() {
           )}
         </main>
       </div>
+
+      <UpdateDialog current={state.version} updater={updater} />
 
       <div className={`toast${toastOn ? " show" : ""}`} role="status" aria-live="polite">
         {toastData.message}

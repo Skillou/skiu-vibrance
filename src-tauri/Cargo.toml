@@ -3,7 +3,7 @@ members = ["crates/skiu-core", "crates/skiu-win"]
 
 [package]
 name = "skiu-vibrance"
-version = "1.2.0"
+version = "0.8.0"
 description = "Skiu Vibrance - vibrance NVIDIA automatique par jeu"
 authors = ["CeA Solutions"]
 edition = "2021"

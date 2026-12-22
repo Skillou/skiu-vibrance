@@ -200,6 +200,11 @@ impl Engine {
         &self.runtime
     }
 
+    /// Un jeu ou une application en plein ecran est au premier plan : ne pas ouvrir de fenetre.
+    pub fn user_is_busy(&mut self) -> bool {
+        self.runtime.active_game_id.is_some() || self.sys.foreground().is_some_and(|f| f.fullscreen)
+    }
+
     pub fn list_windows(&mut self) -> Vec<WindowInfo> {
         self.sys.windows()
     }
@@ -1564,6 +1569,19 @@ mod tests {
             .settings()
             .fullscreen_exclusions
             .contains(&"hades.exe".to_string()));
+    }
+
+    #[test]
+    fn user_is_busy_in_a_game_or_any_fullscreen_app() {
+        let (mut e, log) = setup(vec![game("cs2.exe", None)]);
+        set_fg(&log, window("notepad.exe", "C:\\n.exe", "", false));
+        e.tick(Instant::now());
+        assert!(!e.user_is_busy());
+        set_fg(&log, window("inconnu.exe", "C:\\i.exe", "", true));
+        assert!(e.user_is_busy(), "plein ecran, meme hors de la liste");
+        set_fg(&log, window("cs2.exe", "C:\\cs2.exe", "", false));
+        e.tick(Instant::now());
+        assert!(e.user_is_busy(), "jeu fenetre");
     }
 
     #[test]

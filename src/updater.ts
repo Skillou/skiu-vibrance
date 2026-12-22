@@ -21,6 +21,10 @@ export interface UpdateState {
 const RECHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 /** Délai avant la première vérification, pour ne pas ralentir le démarrage. */
 const FIRST_CHECK_DELAY_MS = 4000;
+/** Lancée avec Windows, l'application précède souvent le réseau : nouveaux essais rapprochés. */
+const RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
+/** Fenêtre cachée et jeu en cours : on attend avant de proposer la mise à jour. */
+const ANNOUNCE_RETRY_MS = 60_000;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,17 +41,22 @@ export function useUpdater(auto: boolean) {
   const [state, setState] = useState<UpdateState>({ status: "idle", progress: null });
   const pending = useRef<Update | null>(null);
   const busy = useRef(false);
+  /** Version remise à « plus tard » : reproposée au prochain démarrage. */
+  const [dismissed, setDismissed] = useState<string | null>(null);
 
-  /** `silent` : en cas d'erreur ou si à jour, on ne dérange pas l'utilisateur. */
-  const checkNow = useCallback(async (silent = false) => {
-    if (busy.current) return;
+  /**
+   * `silent` : en cas d'erreur ou si à jour, on ne dérange pas l'utilisateur.
+   * Renvoie `false` si la vérification a échoué.
+   */
+  const checkNow = useCallback(async (silent = false): Promise<boolean> => {
+    if (busy.current) return true;
     busy.current = true;
     if (!silent) setState((s) => ({ ...s, status: "checking", error: undefined }));
     try {
       if (!isTauri) {
         await sleep(700);
-        setState({ status: "available", version: "1.3.0", date: new Date().toISOString(), notes: "Exemple de notes de version (mode démo).", progress: null, lastCheck: new Date() });
-        return;
+        setState({ status: "available", version: "99.0.0", date: new Date().toISOString(), notes: "- Exemple de nouveauté (mode démo)\n- Exemple de correction", progress: null, lastCheck: new Date() });
+        return true;
       }
       const update = await check({ timeout: 20000 });
       pending.current = update;
@@ -56,8 +65,10 @@ export function useUpdater(auto: boolean) {
       } else {
         setState((s) => ({ status: silent && s.status === "idle" ? "idle" : "upToDate", progress: null, lastCheck: new Date() }));
       }
+      return true;
     } catch (e) {
       setState((s) => (silent ? { ...s, lastCheck: new Date() } : { status: "error", error: errorText(e), progress: null, lastCheck: new Date() }));
+      return false;
     } finally {
       busy.current = false;
     }
@@ -114,15 +125,51 @@ export function useUpdater(auto: boolean) {
 
   useEffect(() => {
     if (!auto) return;
-    const first = window.setTimeout(() => checkNow(true), FIRST_CHECK_DELAY_MS);
-    const again = window.setInterval(() => checkNow(true), RECHECK_EVERY_MS);
+    let timer: number;
+    let failures = 0;
+    let stopped = false;
+    const run = async () => {
+      failures = (await checkNow(true)) ? 0 : failures + 1;
+      if (stopped) return;
+      timer = window.setTimeout(run, (failures && RETRY_DELAYS_MS[failures - 1]) || RECHECK_EVERY_MS);
+    };
+    timer = window.setTimeout(run, FIRST_CHECK_DELAY_MS);
     return () => {
-      window.clearTimeout(first);
-      window.clearInterval(again);
+      stopped = true;
+      window.clearTimeout(timer);
     };
   }, [auto, checkNow]);
 
-  return { state, checkNow, install };
+  // `version` reste connue après un échec d'installation : la fenêtre propose alors de réessayer.
+  const { status, version } = state;
+  const promptOpen =
+    !!version && version !== dismissed && (status === "available" || status === "downloading" || status === "installing" || status === "error");
+
+  // Application réduite dans la zone de notification : la fenêtre s'ouvre pour annoncer la
+  // nouvelle version, une seule fois, et jamais par-dessus un jeu ou un plein écran.
+  const announced = useRef<string | null>(null);
+  const announce = status === "available" && promptOpen ? version : null;
+  useEffect(() => {
+    if (!announce || announced.current === announce) return;
+    let timer: number;
+    let stopped = false;
+    const attempt = async () => {
+      const shown = await api.announceUpdate().catch(() => false);
+      if (stopped) return;
+      if (shown) announced.current = announce;
+      else timer = window.setTimeout(attempt, ANNOUNCE_RETRY_MS);
+    };
+    attempt();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [announce]);
+
+  const dismiss = useCallback(() => setDismissed(version ?? null), [version]);
+  const reopen = useCallback(() => setDismissed(null), []);
+
+  return { state, checkNow, install, promptOpen, dismiss, reopen };
 }
 
 export type Updater = ReturnType<typeof useUpdater>;
