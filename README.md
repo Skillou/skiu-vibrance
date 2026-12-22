@@ -60,11 +60,12 @@ aussi les fichiers de mise à jour ; sinon il construit l'installateur seul.
 
 ## Versions et feuille de route
 Chaque version est un [jalon GitHub](https://github.com/Skillou/skiu-vibrance/milestones) qui regroupe ses tâches :
-**0.8** première version publiée, **0.9** bêta, **1.0** version stable, **1.1** au-delà de la vibrance.
+**0.8** première version publiée et finitions, **0.9** bêta, **1.0** version stable,
+**1.1** au-delà de la vibrance, **1.2** confort. Pour choisir quoi faire, filtre par taille ou par « bon début ».
 Ce qui a changé est dans [CHANGELOG.md](CHANGELOG.md).
 
 Pour ajouter une tâche, crée une *issue* dans le bon jalon. Les tâches de départ viennent de
-`.github/roadmap.json` : le workflow **Feuille de route** crée celles qui manquent, sans toucher aux autres.
+`.github/roadmap.json` : le workflow **Feuille de route** crée celles qui manquent, sans modifier le texte des autres.
 `Closes #12` dans un commit poussé sur `main` ferme la tâche 12.
 
 ## Publier une nouvelle version

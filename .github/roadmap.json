@@ -34,6 +34,36 @@
       "name": "priorité haute",
       "color": "b60205",
       "description": "Bloque la version"
+    },
+    {
+      "name": "taille : petite",
+      "color": "c2e0c6",
+      "description": "Changement court et localisé"
+    },
+    {
+      "name": "taille : moyenne",
+      "color": "fef2c0",
+      "description": "Plusieurs fichiers à modifier"
+    },
+    {
+      "name": "taille : grande",
+      "color": "f9d0c4",
+      "description": "Gros morceau, à découper si besoin"
+    },
+    {
+      "name": "bon début",
+      "color": "7057ff",
+      "description": "Facile à prendre en main pour commencer"
+    },
+    {
+      "name": "accessibilité",
+      "color": "bfdadc",
+      "description": "Clavier, lecteur d'écran, contrastes"
+    },
+    {
+      "name": "documentation",
+      "color": "0075ca",
+      "description": "Textes et guides"
     }
   ],
   "milestones": [
@@ -52,7 +82,8 @@
           "done": [
             "`TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` sont dans les secrets du dépôt",
             "La clé et son mot de passe sont sauvegardés hors de cet ordinateur"
-          ]
+          ],
+          "size": "taille : petite"
         },
         {
           "id": "test-driver",
@@ -67,7 +98,8 @@
             "Lancée avec Windows, l'application trouve le pilote NVIDIA",
             "Après une mise à jour du pilote, la vibrance fonctionne sans redémarrer l'application",
             "Le niveau Bureau est rétabli après une déconnexion et après un arrêt"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "test-detection",
@@ -83,7 +115,8 @@
             "Un Alt+Tab rapide ne fait pas clignoter les couleurs",
             "Une règle par titre et une règle par dossier fonctionnent",
             "Le mode « plein écran = jeu » ignore le navigateur"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "release-0-8",
@@ -97,6 +130,181 @@
             "Le tag `v0.8.0` est poussé et le workflow Release réussit",
             "L'installateur téléchargé depuis GitHub s'installe et démarre",
             "`latest.json` est présent dans la release"
+          ],
+          "size": "taille : petite"
+        }
+      ]
+    },
+    {
+      "title": "0.8.1",
+      "description": "Finitions : petites corrections après la première version publiée.",
+      "tasks": [
+        {
+          "id": "diag-privacy",
+          "title": "Masquer le nom d'utilisateur dans le diagnostic",
+          "size": "taille : petite",
+          "labels": [
+            "bug",
+            "priorité haute",
+            "bon début"
+          ],
+          "why": "Le diagnostic copié contient les dossiers des règles et la fin du journal. Un chemin comme `C:\\Users\\Prénom\\…` peut donc se retrouver dans une tâche GitHub publique.",
+          "done": [
+            "Le dossier personnel est remplacé par `%USERPROFILE%` dans tout le rapport",
+            "Un test automatique couvre ce remplacement"
+          ]
+        },
+        {
+          "id": "local-time",
+          "title": "Écrire le journal à l'heure locale",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "moteur",
+            "bon début"
+          ],
+          "why": "Le journal est en UTC : les heures sont décalées par rapport à l'horloge de Windows, ce qui complique la recherche d'un problème.",
+          "done": [
+            "Les lignes suivent l'heure de Windows, avec le décalage indiqué"
+          ]
+        },
+        {
+          "id": "log-update",
+          "title": "Distinguer une mise à jour d'une fin de session dans le journal",
+          "size": "taille : petite",
+          "labels": [
+            "bug",
+            "moteur"
+          ],
+          "why": "Quand l'installateur ferme l'application, le journal indique « Fin de session Windows », ce qui est trompeur.",
+          "done": [
+            "Une fermeture par l'installateur a son propre message",
+            "La déconnexion et l'arrêt de Windows gardent le leur"
+          ]
+        },
+        {
+          "id": "exclusion-undo",
+          "title": "Pouvoir annuler le retrait d'une exclusion",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "bon début"
+          ],
+          "why": "Retirer un jeu propose « Annuler », mais pas retirer un programme des exclusions du plein écran.",
+          "done": [
+            "Un message avec « Annuler » apparaît après le retrait",
+            "L'exclusion revient à sa place"
+          ]
+        },
+        {
+          "id": "exclusion-reset",
+          "title": "Rétablir les exclusions par défaut",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "bon début"
+          ],
+          "why": "Une fois un navigateur retiré des exclusions, il faut retaper son nom exact.",
+          "done": [
+            "Un lien rétablit la liste d'origine sans supprimer les ajouts personnels"
+          ]
+        },
+        {
+          "id": "exclusion-browse",
+          "title": "Choisir une exclusion parmi les fenêtres ouvertes",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Il faut aujourd'hui connaître et taper le nom du `.exe`.",
+          "done": [
+            "La liste des fenêtres ouvertes est proposée, comme pour ajouter un jeu"
+          ]
+        },
+        {
+          "id": "add-refresh",
+          "title": "Actualiser la liste des fenêtres pendant l'ajout d'un jeu",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "bon début"
+          ],
+          "why": "La liste est lue une seule fois à l'ouverture : un jeu lancé ensuite n'apparaît pas.",
+          "done": [
+            "Un bouton relit la liste sans fermer la fenêtre ni effacer la recherche"
+          ]
+        },
+        {
+          "id": "missing-game",
+          "title": "Signaler un jeu dont le fichier n'existe plus",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Un jeu désinstallé ou déplacé reste dans la liste sans explication.",
+          "done": [
+            "Une mention discrète apparaît sur le jeu concerné",
+            "On peut choisir le nouvel emplacement"
+          ]
+        },
+        {
+          "id": "update-notes",
+          "title": "Afficher les nouveautés sous forme de vraie liste",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Les notes de version sont affichées en texte brut, avec des tirets.",
+          "done": [
+            "Listes et texte en gras sont mis en forme",
+            "Aucun code HTML venant des notes n'est exécuté"
+          ]
+        },
+        {
+          "id": "actions-update",
+          "title": "Mettre à jour les actions GitHub",
+          "size": "taille : petite",
+          "labels": [
+            "publication",
+            "bon début"
+          ],
+          "why": "GitHub signale que `actions/checkout@v4` et `actions/setup-node@v4` reposent sur Node.js 20, abandonné.",
+          "done": [
+            "Les workflows n'affichent plus cet avertissement",
+            "La CI et la publication réussissent"
+          ]
+        },
+        {
+          "id": "toolchain",
+          "title": "Fixer la version de Rust utilisée par la CI",
+          "size": "taille : petite",
+          "labels": [
+            "publication"
+          ],
+          "why": "La CI prend toujours la dernière version de Rust. Une nouvelle règle de Clippy l'a déjà fait échouer sans changement du code.",
+          "done": [
+            "La même version est utilisée sur ton PC et par la CI, via `rust-toolchain.toml`",
+            "Son changement devient une décision, faite dans un commit"
+          ]
+        },
+        {
+          "id": "release-0-8-1",
+          "title": "Publier la version 0.8.1",
+          "size": "taille : petite",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Première mise à jour réelle pour les personnes qui ont installé la 0.8.0.",
+          "done": [
+            "Le changelog est relu et la version publiée",
+            "Une 0.8.0 installée l'annonce et l'installe"
           ]
         }
       ]
@@ -118,7 +326,8 @@
             "La 0.8.0 installée annonce la 0.9.0 au démarrage, avec ses nouveautés",
             "« Mettre à jour » installe la version et relance l'application, réglages conservés",
             "Lancée avec Windows, la fenêtre s'ouvre pour l'annonce, mais pas pendant un jeu"
-          ]
+          ],
+          "size": "taille : petite"
         },
         {
           "id": "scan-steam-epic",
@@ -132,7 +341,8 @@
             "Les jeux des deux lanceurs sont listés avec leur nom et leur icône",
             "On coche ceux à ajouter, sans doublon avec la liste existante",
             "Un lanceur absent est ignoré sans erreur"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "scan-others",
@@ -145,7 +355,8 @@
           "done": [
             "Chaque lanceur installé apparaît dans la même liste",
             "Un lanceur illisible n'empêche pas de voir les autres"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "drop-exe",
@@ -158,7 +369,8 @@
           "done": [
             "Un `.exe` ou un `.lnk` déposé sur la fenêtre ajoute le jeu",
             "Un autre type de fichier est refusé avec un message clair"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "games-list",
@@ -171,7 +383,8 @@
           "done": [
             "Recherche par nom",
             "Tri par nom ou ordre personnalisé, conservé au redémarrage"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "import-export",
@@ -185,7 +398,8 @@
             "L'export produit un seul fichier",
             "L'import demande confirmation avant de remplacer les réglages",
             "Un fichier invalide ne change rien"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "hotkeys",
@@ -199,7 +413,8 @@
             "Raccourcis pour la pause et pour augmenter ou baisser le niveau",
             "Raccourcis modifiables et désactivables",
             "Un raccourci déjà pris par une autre application est signalé"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "tray",
@@ -212,7 +427,8 @@
           "done": [
             "Icône différente en jeu, en pause et sans pilote",
             "Le menu permet de changer le niveau"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "suggest-game",
@@ -227,7 +443,8 @@
             "Notification Windows quand une application inconnue passe en plein écran",
             "« Ne plus proposer » est respecté pour cette application",
             "Désactivable dans les Réglages"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "window-memory",
@@ -240,6 +457,137 @@
           "done": [
             "Taille et position retrouvées au lancement",
             "La fenêtre reste visible si l'écran a été débranché"
+          ],
+          "size": "taille : petite"
+        },
+        {
+          "id": "scan-ui",
+          "title": "Créer la fenêtre « Trouver mes jeux »",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "La recherche dans Steam, Epic et les autres lanceurs a besoin d'un écran commun.",
+          "done": [
+            "Les jeux trouvés sont groupés par lanceur, avec cases à cocher et « Tout sélectionner »",
+            "Une recherche sans résultat est expliquée"
+          ]
+        },
+        {
+          "id": "bulk-actions",
+          "title": "Modifier plusieurs jeux à la fois",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Après un import de nombreux jeux, les régler un par un est long.",
+          "done": [
+            "Sélection multiple",
+            "Changer le niveau, activer, désactiver ou retirer la sélection, avec « Annuler »"
+          ]
+        },
+        {
+          "id": "game-duplicate",
+          "title": "Dupliquer un jeu et ses règles",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "bon début"
+          ],
+          "why": "Pratique pour deux règles proches, par exemple deux jeux lancés par `javaw.exe`.",
+          "done": [
+            "La copie apparaît sous l'original, règles ouvertes"
+          ]
+        },
+        {
+          "id": "rule-test",
+          "title": "Tester une règle de détection",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur"
+          ],
+          "why": "Rien n'indique pourquoi une règle par titre ou par dossier ne se déclenche pas.",
+          "done": [
+            "Un bouton indique quelles fenêtres ouvertes correspondent à la règle",
+            "Si aucune ne correspond, le critère en cause est affiché"
+          ]
+        },
+        {
+          "id": "tray-games",
+          "title": "Ajouter le jeu en cours depuis la zone de notification",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Évite d'ouvrir la fenêtre quand un jeu n'est pas encore dans la liste.",
+          "done": [
+            "Le menu propose d'ajouter la dernière application en plein écran",
+            "L'entrée est masquée s'il n'y en a pas"
+          ]
+        },
+        {
+          "id": "pause-duration",
+          "title": "Mettre en pause pour une durée",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur"
+          ],
+          "why": "On oublie facilement de réactiver la bascule.",
+          "done": [
+            "Choix d'une heure, jusqu'au redémarrage ou sans limite",
+            "La reprise est automatique et le temps restant visible"
+          ]
+        },
+        {
+          "id": "settings-backup",
+          "title": "Garder une sauvegarde automatique des réglages",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Seul un fichier illisible est mis de côté aujourd'hui. Une mauvaise manipulation ne peut pas être annulée plus tard.",
+          "done": [
+            "Les dernières versions sont conservées, en nombre limité",
+            "Les Réglages permettent d'en restaurer une"
+          ]
+        },
+        {
+          "id": "fade-duration",
+          "title": "Choisir la durée de la transition",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur",
+            "bon début"
+          ],
+          "why": "Elle est fixée à une demi-seconde.",
+          "done": [
+            "Plusieurs durées proposées dans les Réglages",
+            "La durée est respectée dans les deux sens"
+          ]
+        },
+        {
+          "id": "release-0-9",
+          "title": "Publier la bêta 0.9.0",
+          "size": "taille : petite",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "Étape à faire quand les autres tâches retenues pour cette version sont terminées.",
+          "done": [
+            "Les tâches non terminées sont déplacées vers une autre version",
+            "Le changelog est relu et la version publiée"
           ]
         }
       ]
@@ -259,7 +607,8 @@
           "done": [
             "Le certificat est choisi et obtenu",
             "L'installateur et l'application sont signés par le workflow Release"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "onboarding",
@@ -273,7 +622,8 @@
             "Un court parcours règle les deux niveaux et ajoute un premier jeu",
             "On peut le passer",
             "Un message clair s'affiche sans carte NVIDIA"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "english",
@@ -286,7 +636,8 @@
           "done": [
             "Tous les textes de la fenêtre et de la zone de notification sont traduits",
             "La langue suit Windows et se change dans les Réglages"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "settings-migration",
@@ -298,7 +649,8 @@
           "done": [
             "Le fichier porte un numéro de format",
             "Les réglages de la 0.8.0 s'ouvrent, avec un test automatique"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "front-tests",
@@ -311,7 +663,8 @@
           "done": [
             "Fusion des réglages et annonce de mise à jour testées",
             "Ces tests tournent dans la CI"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "license",
@@ -322,7 +675,8 @@
           "why": "Le dépôt est public, mais sans licence personne ne sait ce qu'il a le droit de faire du code.",
           "done": [
             "Le fichier `LICENSE` est ajouté et cité dans le README"
-          ]
+          ],
+          "size": "taille : petite"
         },
         {
           "id": "winget",
@@ -334,7 +688,8 @@
           "done": [
             "Le paquet est accepté dans le dépôt winget",
             "La commande est dans le README"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "release-page",
@@ -346,6 +701,246 @@
           "done": [
             "Captures d'écran et lien de téléchargement en haut du README",
             "La partie développement est dans un fichier séparé"
+          ],
+          "size": "taille : moyenne"
+        },
+        {
+          "id": "focus-trap",
+          "title": "Garder le focus clavier dans les fenêtres de dialogue",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "accessibilité"
+          ],
+          "why": "Avec Tab, on peut atteindre les boutons cachés derrière l'ajout d'un jeu ou l'annonce de mise à jour.",
+          "done": [
+            "Tab reste dans la fenêtre ouverte",
+            "À la fermeture, le focus revient au bouton d'origine"
+          ]
+        },
+        {
+          "id": "radio-keys",
+          "title": "Changer d'option avec les flèches du clavier",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "accessibilité",
+            "bon début"
+          ],
+          "why": "Les choix comme Clair / Sombre sont annoncés comme des boutons radio, mais les flèches ne les changent pas.",
+          "done": [
+            "Les flèches changent l'option et Tab passe au réglage suivant"
+          ]
+        },
+        {
+          "id": "contrast",
+          "title": "Vérifier les contrastes des deux thèmes",
+          "size": "taille : petite",
+          "labels": [
+            "tests",
+            "interface",
+            "accessibilité"
+          ],
+          "why": "Les textes gris sur fond translucide peuvent être difficiles à lire.",
+          "done": [
+            "Les textes respectent le niveau AA des règles WCAG",
+            "Vérifié dans les thèmes clair et sombre"
+          ]
+        },
+        {
+          "id": "scaling",
+          "title": "Tester l'affichage à 125, 150 et 200 %",
+          "size": "taille : petite",
+          "labels": [
+            "tests",
+            "interface"
+          ],
+          "why": "La fenêtre a une taille minimale de 980 × 640, ce qui peut dépasser d'un petit écran avec une forte mise à l'échelle.",
+          "done": [
+            "La fenêtre tient sur un écran 1920 × 1080 à 200 %",
+            "Aucun texte n'est coupé"
+          ]
+        },
+        {
+          "id": "laptop",
+          "title": "Tester sur un portable à deux cartes graphiques",
+          "size": "taille : moyenne",
+          "labels": [
+            "tests",
+            "moteur"
+          ],
+          "why": "Sur ces portables, l'écran interne est souvent relié à la puce Intel ou AMD, et le pilote NVIDIA peut ne pas le contrôler.",
+          "done": [
+            "Le comportement est noté pour l'écran interne et un écran externe",
+            "L'application explique la limite si l'écran n'est pas pilotable"
+          ]
+        },
+        {
+          "id": "driver-matrix",
+          "title": "Tester plusieurs cartes et pilotes NVIDIA",
+          "size": "taille : moyenne",
+          "labels": [
+            "tests",
+            "moteur"
+          ],
+          "why": "Une seule configuration a été essayée jusqu'ici, avec une RTX 5070 Ti.",
+          "done": [
+            "Au moins trois générations de cartes testées, avec l'aide de testeurs",
+            "Les résultats sont dans la documentation"
+          ]
+        },
+        {
+          "id": "anticheat",
+          "title": "Se renseigner sur les anti-triches",
+          "size": "taille : moyenne",
+          "labels": [
+            "tests",
+            "moteur",
+            "priorité haute"
+          ],
+          "why": "Les joueurs demanderont si l'application présente un risque. Elle n'écrit pas dans la mémoire des jeux, mais il ne faut rien promettre sans vérification.",
+          "done": [
+            "Les règles des principaux anti-triches sont relues et citées",
+            "Une réponse prudente et sourcée est dans la FAQ"
+          ]
+        },
+        {
+          "id": "perf",
+          "title": "Mesurer la mémoire et le processeur utilisés",
+          "size": "taille : moyenne",
+          "labels": [
+            "tests",
+            "moteur"
+          ],
+          "why": "L'application tourne en permanence : elle doit rester imperceptible en jeu.",
+          "done": [
+            "Mesures au repos, en jeu et fenêtre fermée",
+            "Les résultats sont notés et les excès corrigés"
+          ]
+        },
+        {
+          "id": "crash-log",
+          "title": "Enregistrer les plantages dans le journal",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "En cas de plantage, le journal s'arrête sans explication.",
+          "done": [
+            "Le message et l'emplacement de l'erreur sont écrits dans le journal",
+            "Rien n'est envoyé sur Internet"
+          ]
+        },
+        {
+          "id": "uninstall-test",
+          "title": "Tester la désinstallation",
+          "size": "taille : petite",
+          "labels": [
+            "tests",
+            "publication"
+          ],
+          "why": "Une désinstallation propre fait partie d'une version stable.",
+          "done": [
+            "Le niveau Bureau est rétabli et le lancement avec Windows retiré",
+            "Le sort des réglages est clair pour l'utilisateur"
+          ]
+        },
+        {
+          "id": "faq",
+          "title": "Écrire une FAQ",
+          "size": "taille : petite",
+          "labels": [
+            "documentation",
+            "bon début"
+          ],
+          "why": "Réunir les réponses aux questions prévisibles : carte AMD, avertissement SmartScreen, jeu non détecté.",
+          "done": [
+            "La FAQ est liée depuis le README et les Réglages"
+          ]
+        },
+        {
+          "id": "privacy",
+          "title": "Écrire une page sur la vie privée",
+          "size": "taille : petite",
+          "labels": [
+            "documentation"
+          ],
+          "why": "Dire clairement ce que l'application lit et envoie rassure avant l'installation.",
+          "done": [
+            "La page liste les données lues, celles gardées sur le PC et les connexions à GitHub",
+            "Son contenu est vérifié dans le code"
+          ]
+        },
+        {
+          "id": "security-policy",
+          "title": "Indiquer comment signaler une faille",
+          "size": "taille : petite",
+          "labels": [
+            "documentation",
+            "publication",
+            "bon début"
+          ],
+          "why": "Une faille ne devrait pas être signalée dans une tâche publique.",
+          "done": [
+            "Le fichier `SECURITY.md` est ajouté",
+            "Le signalement privé est activé dans les réglages du dépôt"
+          ]
+        },
+        {
+          "id": "contributing",
+          "title": "Écrire un guide de contribution",
+          "size": "taille : petite",
+          "labels": [
+            "documentation",
+            "bon début"
+          ],
+          "why": "Aide les personnes qui veulent proposer une correction.",
+          "done": [
+            "`CONTRIBUTING.md` explique l'installation, les tests et le format des commits"
+          ]
+        },
+        {
+          "id": "dependabot",
+          "title": "Suivre les mises à jour des dépendances",
+          "size": "taille : petite",
+          "labels": [
+            "publication",
+            "bon début"
+          ],
+          "why": "Tauri, React et les actions GitHub évoluent et corrigent des failles.",
+          "done": [
+            "Dependabot propose des mises à jour groupées, une fois par mois"
+          ]
+        },
+        {
+          "id": "beta-testers",
+          "title": "Faire tester l'application par quelques joueurs",
+          "size": "taille : moyenne",
+          "labels": [
+            "tests",
+            "priorité haute"
+          ],
+          "why": "Des retours extérieurs révèlent ce qu'on ne voit plus soi-même.",
+          "done": [
+            "Au moins cinq personnes l'ont utilisée une semaine",
+            "Leurs problèmes ont chacun une tâche"
+          ]
+        },
+        {
+          "id": "release-1-0",
+          "title": "Publier la version 1.0.0",
+          "size": "taille : petite",
+          "labels": [
+            "publication",
+            "priorité haute"
+          ],
+          "why": "La version recommandée à tout le monde.",
+          "done": [
+            "Aucun bug prioritaire ouvert",
+            "Installation et mise à jour testées sur un PC sans outils de développement"
           ]
         }
       ]
@@ -364,7 +959,8 @@
           "why": "Deux écrans différents n'ont pas besoin du même niveau.",
           "done": [
             "Un niveau par écran, retrouvé après un débranchement"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "gamma",
@@ -376,7 +972,8 @@
           "why": "Certains jeux sont trop sombres, même avec la bonne vibrance.",
           "done": [
             "Réglages appliqués avec le jeu et rétablis à la sortie, même après un plantage de l'application"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "hue",
@@ -388,7 +985,8 @@
           "why": "Le pilote NVIDIA permet aussi de régler la teinte.",
           "done": [
             "Teinte réglable par jeu et rétablie à la sortie"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "profiles",
@@ -401,7 +999,8 @@
           "done": [
             "Créer, renommer, supprimer et activer un profil",
             "Changement possible depuis la zone de notification"
-          ]
+          ],
+          "size": "taille : grande"
         },
         {
           "id": "schedule",
@@ -413,7 +1012,8 @@
           "why": "Des couleurs plus douces le soir.",
           "done": [
             "Plages horaires réglables, sans effet pendant un jeu"
-          ]
+          ],
+          "size": "taille : moyenne"
         },
         {
           "id": "hdr",
@@ -426,6 +1026,179 @@
           "done": [
             "Le comportement en HDR est mesuré et documenté",
             "L'application prévient ou s'adapte quand le HDR est actif"
+          ],
+          "size": "taille : grande"
+        },
+        {
+          "id": "nvapi-study",
+          "title": "Étudier les réglages couleur accessibles par le pilote",
+          "size": "taille : moyenne",
+          "labels": [
+            "moteur",
+            "priorité haute"
+          ],
+          "why": "La teinte, la luminosité et le HDR dépendent de ce que le pilote permet réellement. À faire avant les autres tâches de cette version.",
+          "done": [
+            "Pour chaque réglage : lecture, écriture, plage et retour à l'état initial testés",
+            "Les fonctions impossibles sont retirées de la feuille de route"
+          ]
+        },
+        {
+          "id": "monitor-names",
+          "title": "Afficher le vrai nom des écrans",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur"
+          ],
+          "why": "Pour régler chaque écran, il faut pouvoir les reconnaître.",
+          "done": [
+            "Le modèle de l'écran s'affiche",
+            "Un bouton « Identifier » montre un numéro sur chaque écran"
+          ]
+        },
+        {
+          "id": "compare",
+          "title": "Comparer avant et après",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "L'aperçu dure 12 secondes, sans revenir facilement au niveau précédent.",
+          "done": [
+            "Maintenir un bouton montre le niveau Bureau, le relâcher revient au niveau Jeu"
+          ]
+        },
+        {
+          "id": "profile-game",
+          "title": "Associer un profil à un jeu",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Une fois les profils créés, chaque jeu doit pouvoir utiliser le sien.",
+          "done": [
+            "Le profil choisi s'active avec le jeu et se retire à la sortie"
+          ]
+        },
+        {
+          "id": "release-1-1",
+          "title": "Publier la version 1.1.0",
+          "size": "taille : petite",
+          "labels": [
+            "publication"
+          ],
+          "why": "Étape à faire quand les réglages d'image sont stables.",
+          "done": [
+            "Tous les réglages d'image reviennent à leur état initial à la fermeture",
+            "Le changelog est relu et la version publiée"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "1.2.0",
+      "description": "Confort : personnalisation et petits plus.",
+      "tasks": [
+        {
+          "id": "compact",
+          "title": "Créer un mode compact",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Une petite fenêtre suffit pour voir l'état et ajuster un niveau.",
+          "done": [
+            "Le mode affiche l'état, le niveau et la pause",
+            "Le choix est conservé au redémarrage"
+          ]
+        },
+        {
+          "id": "playtime",
+          "title": "Afficher le temps de jeu",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "interface",
+            "moteur"
+          ],
+          "why": "L'application sait déjà quel jeu est au premier plan.",
+          "done": [
+            "Temps par jeu, sur la semaine et au total",
+            "Données gardées sur le PC, effaçables et désactivables"
+          ]
+        },
+        {
+          "id": "whats-new",
+          "title": "Montrer les nouveautés après une mise à jour",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface"
+          ],
+          "why": "Quand on installe vite, on ne lit pas toujours l'annonce.",
+          "done": [
+            "Les nouveautés s'affichent une seule fois après la mise à jour",
+            "Elles restent consultables dans les Réglages"
+          ]
+        },
+        {
+          "id": "accent",
+          "title": "Choisir la couleur de l'interface",
+          "size": "taille : petite",
+          "labels": [
+            "amélioration",
+            "interface",
+            "bon début"
+          ],
+          "why": "Une personnalisation simple et visible.",
+          "done": [
+            "Quelques couleurs proposées, dont celle de Windows",
+            "Les textes restent lisibles dans les deux thèmes"
+          ]
+        },
+        {
+          "id": "community-presets",
+          "title": "Partager des niveaux conseillés par jeu",
+          "size": "taille : grande",
+          "labels": [
+            "amélioration"
+          ],
+          "why": "Un point de départ aide quand on ne sait pas quel niveau choisir.",
+          "done": [
+            "Un fichier du dépôt liste des niveaux proposés par la communauté",
+            "L'application les suggère sans jamais les appliquer seule"
+          ]
+        },
+        {
+          "id": "command-line",
+          "title": "Piloter l'application en ligne de commande",
+          "size": "taille : moyenne",
+          "labels": [
+            "amélioration",
+            "moteur"
+          ],
+          "why": "Permet de l'utiliser avec un Stream Deck ou un script.",
+          "done": [
+            "Commandes pour la pause, le niveau et le profil",
+            "Elles agissent sur l'application déjà ouverte"
+          ]
+        },
+        {
+          "id": "amd-study",
+          "title": "Étudier la prise en charge des cartes AMD",
+          "size": "taille : grande",
+          "labels": [
+            "moteur"
+          ],
+          "why": "L'application est limitée à NVIDIA. Les pilotes AMD ont un réglage de saturation, à étudier.",
+          "done": [
+            "Un essai séparé lit et modifie la saturation sur une carte AMD",
+            "La décision de continuer ou non est notée ici"
           ]
         }
       ]
