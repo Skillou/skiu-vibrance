@@ -14,9 +14,9 @@ jobs:
     name: Tests & verifications
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: lts/*
           cache: npm
@@ -29,9 +29,8 @@ jobs:
       - name: Interface (TypeScript + build)
         run: npm run build
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # Version fixee par rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -54,9 +53,9 @@ jobs:
     name: Application complete (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: lts/*
           cache: npm
@@ -64,9 +63,8 @@ jobs:
       # Le dossier dist est requis pour compiler l'application Tauri.
       - run: npm run build
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      # Version fixee par rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri

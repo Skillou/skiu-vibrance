@@ -15,7 +15,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Verifier que le tag correspond a la version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -24,7 +24,7 @@ jobs:
           $v = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
           if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} different de la version v$v" }
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: lts/*
           cache: npm
@@ -36,7 +36,8 @@ jobs:
           node scripts/version.mjs --check
           notes="$(node scripts/version.mjs --notes)"
           { echo "body<<FIN_DES_NOTES"; echo "$notes"; echo "FIN_DES_NOTES"; } >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      # Version fixee par rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri

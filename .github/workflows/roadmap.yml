@@ -17,7 +17,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: node .github/scripts/sync-roadmap.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

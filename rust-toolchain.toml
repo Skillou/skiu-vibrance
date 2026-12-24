@@ -1,0 +1,6 @@
+# Version de Rust utilisée sur chaque PC et par la CI (rustup l'installe tout seul).
+# La changer est une décision : la CI ne suit plus la dernière version d'elle-même.
+[toolchain]
+channel = "1.96.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
