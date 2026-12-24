@@ -1,8 +1,9 @@
-import { Ban, Eye, Gamepad2, Maximize, Monitor, PauseCircle, Plus, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
+import { Ban, Eye, Gamepad2, Play, Maximize, Monitor, PauseCircle, Plus, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
 import { AppIcon } from "../components/AppIcon";
 import { VFader } from "../components/VFader";
-import { uid } from "../lib/uid";
-import type { GpuInfo, Patch, Runtime, Settings, Toast } from "../types";
+import { newGame } from "../lib/games";
+import { RESUME, usePauseText } from "../lib/pause";
+import type { GpuInfo, Patch, Runtime, Settings, Toast, WindowInfo } from "../types";
 
 interface Props {
   settings: Settings;
@@ -19,8 +20,10 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu,
   const activeGame = settings.games.find((g) => g.id === runtime.activeGameId);
   const previewed = settings.games.find((g) => g.id === runtime.previewGameId);
   const full = !settings.paused && !runtime.previewing ? runtime.fullscreenApp : null;
+  const unknown = !settings.paused && !full && settings.suggestGames ? runtime.unknownApp : null;
+  const pauseText = usePauseText(settings);
   const status = settings.paused
-    ? { icon: <PauseCircle size={20} />, title: "Bascule en pause", sub: "Le niveau Bureau reste appliqué partout." }
+    ? { icon: <PauseCircle size={20} />, title: "Bascule en pause", sub: `${pauseText}. Le niveau Bureau reste appliqué partout.` }
     : runtime.previewing
       ? {
           icon: <Eye size={20} />,
@@ -39,22 +42,22 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu,
           }
         : { icon: <Monitor size={20} />, title: "Bureau", sub: "Aucun jeu actif — vibrance de bureau." };
 
-  const addFullscreenApp = () => {
-    if (!full) return;
-    const name = runtime.activeGameName ?? full.exe.replace(/\.exe$/i, "");
+  const appName = (w: WindowInfo) => (w.title.trim() && w.title.trim().length <= 40 ? w.title.trim() : w.exe.replace(/\.exe$/i, ""));
+
+  const addApp = (w: WindowInfo) => {
+    const name = appName(w);
     patch((s) =>
-      s.games.some((g) => !g.title && !g.folder && g.exe.toLowerCase() === full.exe.toLowerCase())
+      s.games.some((g) => !g.title && !g.folder && g.exe.toLowerCase() === w.exe.toLowerCase())
         ? {}
-        : { games: [...s.games, { id: uid(), name, exe: full.exe, path: full.path ?? null, percent: null, enabled: true }] },
+        : { games: [...s.games, newGame({ name, exe: w.exe, path: w.path ?? null })] },
     );
     toast(`${name} ajouté à tes jeux`);
   };
 
-  const excludeFullscreenApp = () => {
-    if (!full) return;
-    const exe = full.exe.toLowerCase();
+  const excludeApp = (w: WindowInfo) => {
+    const exe = w.exe.toLowerCase();
     patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.includes(exe) ? s.fullscreenExclusions : [...s.fullscreenExclusions, exe] }));
-    toast(`${full.exe} ne sera plus traité comme un jeu`, {
+    toast(`${w.exe} ne sera plus traité comme un jeu`, {
       label: "Annuler",
       run: () => patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.filter((x) => x !== exe) })),
     });
@@ -95,6 +98,22 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu,
         </div>
       )}
 
+      {unknown && (
+        <div className="notice info">
+          <Gamepad2 size={18} />
+          <div>
+            <strong>{appName(unknown)} n'est pas dans tes jeux</strong>
+            <p>Vu en plein écran : ajoute-le pour qu'il reçoive ta vibrance de jeu.</p>
+          </div>
+          <button className="btn notice-btn" onClick={() => excludeApp(unknown)}>
+            Ne plus proposer
+          </button>
+          <button className="btn primary notice-btn" onClick={() => addApp(unknown)}>
+            <Plus size={15} /> Ajouter
+          </button>
+        </div>
+      )}
+
       <section className={`glass hero${inGame || runtime.previewing ? " live" : ""}`}>
         {inGame && !runtime.previewing && (activeGame?.path || full?.path) ? (
           <AppIcon path={activeGame?.path ?? full?.path} name={runtime.activeGameName!} />
@@ -107,10 +126,10 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu,
           <p>{status.sub}</p>
           {full && (
             <div className="hero-actions">
-              <button className="link" onClick={addFullscreenApp}>
+              <button className="link" onClick={() => addApp(full)}>
                 <Plus size={13} /> Ajouter à mes jeux
               </button>
-              <button className="link" onClick={excludeFullscreenApp}>
+              <button className="link" onClick={() => excludeApp(full)}>
                 <Ban size={13} /> Ce n'est pas un jeu
               </button>
             </div>
@@ -123,14 +142,16 @@ export function VibrancePage({ settings, gpu, runtime, patch, preview, retryGpu,
           </div>
           <span>appliqué</span>
         </div>
-        <button
-          className={`btn ${runtime.previewing ? "primary" : ""}`}
-          disabled={!gpu.available || settings.paused}
-          onClick={() => preview(!runtime.previewing)}
-        >
-          <Sparkles size={16} />
-          {runtime.previewing ? "Arrêter l'aperçu" : "Aperçu du niveau jeu"}
-        </button>
+        {settings.paused ? (
+          <button className="btn primary" onClick={() => patch(RESUME)}>
+            <Play size={16} /> Reprendre
+          </button>
+        ) : (
+          <button className={`btn ${runtime.previewing ? "primary" : ""}`} disabled={!gpu.available} onClick={() => preview(!runtime.previewing)}>
+            <Sparkles size={16} />
+            {runtime.previewing ? "Arrêter l'aperçu" : "Aperçu du niveau jeu"}
+          </button>
+        )}
       </section>
 
       <div className="fader-grid">

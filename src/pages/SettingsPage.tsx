@@ -1,10 +1,13 @@
-import { AppWindow, CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCcw, Sun, SunMoon, TriangleAlert, Tv, X } from "lucide-react";
+import { AppWindow, CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, Play, Plus, RefreshCw, RotateCcw, Sun, SunMoon, TriangleAlert, Tv, X } from "lucide-react";
 import { useCallback, useState } from "react";
 import { api } from "../api";
+import { DataSection } from "../components/DataSection";
+import { HotkeysSection } from "../components/HotkeysSection";
 import { ReleaseNotes } from "../components/ReleaseNotes";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
 import { WindowPicker } from "../components/WindowPicker";
+import { pausePatch, RESUME, usePauseText } from "../lib/pause";
 import type { AppState, Patch, Settings, Toast } from "../types";
 import type { Updater } from "../updater";
 
@@ -101,6 +104,16 @@ const DELAYS = [
   { value: "5000", label: "5 s" },
 ];
 
+const FADES = [
+  { value: "250", label: "0,25 s" },
+  { value: "500", label: "0,5 s" },
+  { value: "1000", label: "1 s" },
+  { value: "2000", label: "2 s" },
+];
+
+/** Choix le plus proche d'une valeur (le fichier a pu être modifié à la main). */
+const nearest = (options: { value: string }[], n: number) => options.reduce((a, b) => (Math.abs(+b.value - n) < Math.abs(+a.value - n) ? b : a)).value;
+
 function DetectionSection({ settings, patch, defaults, toast }: { settings: Settings; patch: Patch; defaults: string[]; toast: Toast }) {
   const [picking, setPicking] = useState(false);
   const closePicker = useCallback(() => setPicking(false), []);
@@ -134,22 +147,28 @@ function DetectionSection({ settings, patch, defaults, toast }: { settings: Sett
     patch((s) => ({ fullscreenExclusions: [...defaults, ...s.fullscreenExclusions.filter((x) => !defaults.includes(x))] }));
     toast("Exclusions d'origine rétablies");
   };
-  // Délai hors des choix proposés (fichier modifié à la main) : le plus proche est affiché.
-  const delay = DELAYS.reduce((a, b) => (Math.abs(+b.value - settings.exitDelayMs) < Math.abs(+a.value - settings.exitDelayMs) ? b : a)).value;
   return (
     <section className="glass group">
       <Row title="Délai avant le retour au bureau" desc="Garde la vibrance de jeu un instant après avoir quitté le jeu : un Alt+Tab rapide ne fait pas clignoter les couleurs.">
-        <Segmented label="Délai avant le retour au bureau" value={delay} onChange={(v) => patch({ exitDelayMs: Number(v) })} options={DELAYS} />
+        <Segmented label="Délai avant le retour au bureau" value={nearest(DELAYS, settings.exitDelayMs)} onChange={(v) => patch({ exitDelayMs: Number(v) })} options={DELAYS} />
       </Row>
-      <Row title="Transition progressive" desc="Passe d'un niveau à l'autre en douceur (une demi-seconde) au lieu d'une bascule immédiate.">
+      <Row title="Transition progressive" desc="Passe d'un niveau à l'autre en douceur au lieu d'une bascule immédiate.">
         <Switch on={settings.fade} onChange={(fade) => patch({ fade })} label="Transition progressive" />
       </Row>
+      {settings.fade && (
+        <Row title="Durée de la transition" desc="La même en entrant dans un jeu et en revenant au bureau.">
+          <Segmented label="Durée de la transition" value={nearest(FADES, settings.fadeMs)} onChange={(v) => patch({ fadeMs: Number(v) })} options={FADES} />
+        </Row>
+      )}
       <Row title="Plein écran = jeu" desc="Toute application en plein écran reçoit le niveau Jeu par défaut, même si elle n'est pas dans ta liste.">
         <Switch on={settings.fullscreenAuto} onChange={(fullscreenAuto) => patch({ fullscreenAuto })} label="Plein écran = jeu" />
       </Row>
-      {settings.fullscreenAuto && (
+      <Row title="Proposer les jeux inconnus" desc="Une notification propose d'ajouter une application absente de ta liste quand elle passe en plein écran.">
+        <Switch on={settings.suggestGames} onChange={(suggestGames) => patch({ suggestGames })} label="Proposer les jeux inconnus" />
+      </Row>
+      {(settings.fullscreenAuto || settings.suggestGames) && (
         <div className="excl">
-          <p>Jamais traités comme des jeux :</p>
+          <p>Jamais traités comme des jeux, ni proposés :</p>
           <div className="excl-list">
             {settings.fullscreenExclusions.map((x) => (
               <span key={x} className="excl-chip">
@@ -204,6 +223,7 @@ function DetectionSection({ settings, patch, defaults, toast }: { settings: Sett
 
 export function SettingsPage({ state, settings, patch, autostart, setAutostart, updater, retryGpu, toast }: Props) {
   const g = state.gpu;
+  const pauseText = usePauseText(settings);
   const copyDiagnostic = async () => {
     try {
       const text = await api.diagnostic();
@@ -271,10 +291,24 @@ export function SettingsPage({ state, settings, patch, autostart, setAutostart, 
         <Row title="Restaurer à la fermeture" desc="Remet la vibrance de bureau quand tu quittes l'application.">
           <Switch on={settings.restoreOnExit} onChange={(restoreOnExit) => patch({ restoreOnExit })} label="Restaurer à la fermeture" />
         </Row>
-        <Row title="Mettre en pause" desc="Désactive temporairement la bascule automatique.">
-          <Switch on={settings.paused} onChange={(paused) => patch({ paused })} label="Pause" />
+        <Row title={settings.paused ? "En pause" : "Mettre en pause"} desc={pauseText ? `${pauseText}.` : "Désactive temporairement la bascule automatique."}>
+          {settings.paused ? (
+            <button className="btn primary" onClick={() => patch(RESUME)}>
+              <Play size={15} /> Reprendre
+            </button>
+          ) : (
+            <div className="btn-row">
+              <button className="btn sm" onClick={() => patch(pausePatch("hour"))}>Une heure</button>
+              <button className="btn sm" onClick={() => patch(pausePatch("restart"))}>Jusqu'au redémarrage</button>
+              <button className="btn sm" onClick={() => patch(pausePatch("none"))}>Sans limite</button>
+            </div>
+          )}
         </Row>
       </section>
+
+      <HotkeysSection settings={settings} patch={patch} />
+
+      <DataSection settings={settings} toast={toast} />
 
       <UpdateSection version={state.version} settings={settings} patch={patch} updater={updater} />
 

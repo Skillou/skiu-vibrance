@@ -1,4 +1,9 @@
+mod hotkeys;
 mod journal;
+mod library;
+mod suggest;
+mod transfer;
+mod tray;
 
 use std::{
     path::PathBuf,
@@ -6,22 +11,19 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Condvar, Mutex, MutexGuard,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
 use skiu_core::{
-    default_fullscreen_exclusions, load_settings, mask_home, save_settings, Engine, GpuInfo,
-    Runtime, Scope, Settings, WindowInfo,
+    backup, default_fullscreen_exclusions, load_settings, mask_home, save_settings, Engine, Game,
+    GpuInfo, RuleTest, Runtime, Scope, Settings, WindowInfo, BACKUP_EVERY,
 };
 use skiu_win::EndReason;
-use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, RunEvent, State, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 /// Frequence de detection du jeu au premier plan quand Windows ne signale pas
 /// les changements de fenetre.
@@ -29,6 +31,20 @@ const POLL_EVERY: Duration = Duration::from_millis(300);
 /// Releve de securite quand Windows signale les changements de fenetre : rattrape
 /// un passage en plein ecran ou un titre qui change sans changement de fenetre.
 const POLL_WATCHED: Duration = Duration::from_secs(1);
+
+/// Ce qui est retenu de la fenetre d'un lancement a l'autre. Sa visibilite n'en fait pas
+/// partie : lancee avec Windows, l'application reste dans la zone de notification.
+const WINDOW_STATE: StateFlags = StateFlags::SIZE
+    .union(StateFlags::POSITION)
+    .union(StateFlags::MAXIMIZED);
+
+/// Heure actuelle, en ms depuis 1970.
+fn clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Reveil de la surveillance avant la fin de son attente (fenetre au premier plan changee).
 #[derive(Default)]
@@ -62,7 +78,6 @@ struct Shared {
     save_lock: Mutex<()>,
     /// Derniere ecriture en echec : l'interface n'est prevenue qu'au debut d'une serie d'echecs.
     save_failing: AtomicBool,
-    pause_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
     wake: Wake,
 }
 
@@ -75,6 +90,9 @@ impl Shared {
     fn save(&self, app: &AppHandle, settings: &Settings) {
         let result = {
             let _guard = self.save_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = backup(&self.path, clock_ms(), BACKUP_EVERY) {
+                journal::write(format!("Sauvegarde des reglages impossible : {e}"));
+            }
             save_settings(&self.path, settings)
         };
         match result {
@@ -132,36 +150,24 @@ struct Picked {
     path: String,
 }
 
-/// Texte de l'infobulle de la zone de notification, a jour avec l'etat courant.
-fn tray_tooltip(runtime: &Runtime, paused: bool) -> String {
-    let level = runtime
-        .applied_percent
-        .map(|p| format!(" · {p} %"))
-        .unwrap_or_default();
-    let state = if runtime.error.is_some() {
-        "erreur pilote".to_string()
-    } else if runtime.previewing {
-        format!("aperçu{level}")
-    } else if paused {
-        "en pause".to_string()
-    } else if let Some(name) = &runtime.active_game_name {
-        format!("{name}{level}")
-    } else {
-        format!("bureau{level}")
+/// Modification decidee hors de la fenetre (zone de notification, raccourci, notification,
+/// import) : applique `f` au moteur puis previent l'interface.
+fn edit_engine(app: &AppHandle, f: impl FnOnce(&mut Engine, Instant) -> Runtime) {
+    let Some(shared) = app.try_state::<Arc<Shared>>() else {
+        return;
     };
-    format!("Skiu Vibrance — {state}")
-}
-
-fn refresh_tray(app: &AppHandle, runtime: &Runtime, paused: bool) {
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some(tray_tooltip(runtime, paused)));
+    let (runtime, changes) = {
+        let mut e = shared.lock();
+        let rt = f(&mut e, Instant::now());
+        // Deja transmis ici : la surveillance n'a pas a le refaire.
+        (rt, e.take_engine_changes().then(|| settings_event(&e)))
+    };
+    shared.wake.notify();
+    if let Some(ev) = changes {
+        let _ = app.emit("settings", ev);
     }
-}
-
-fn set_pause_check(shared: &Shared, paused: bool) {
-    if let Some(item) = shared.pause_item.lock().ok().and_then(|g| g.clone()) {
-        let _ = item.set_checked(paused);
-    }
+    let _ = app.emit("runtime", &runtime);
+    tray::refresh(app);
 }
 
 fn show_main(app: &AppHandle) {
@@ -252,14 +258,12 @@ fn update_settings(
     settings: Settings,
     rev: u64,
 ) -> Runtime {
-    let (runtime, paused) = {
-        let mut e = shared.lock();
-        let rt = e.update_settings_seen(settings, rev, Instant::now());
-        (rt, e.settings().paused)
-    };
+    let runtime = shared
+        .lock()
+        .update_settings_seen(settings, rev, Instant::now());
     shared.wake.notify();
-    set_pause_check(&shared, paused);
-    refresh_tray(&app, &runtime, paused);
+    hotkeys::apply(&app);
+    tray::refresh(&app);
     runtime
 }
 
@@ -271,13 +275,10 @@ fn set_preview(
     on: bool,
     game: Option<String>,
 ) -> Runtime {
-    let (runtime, paused) = {
-        let mut e = shared.lock();
-        (e.set_preview(on, game, Instant::now()), e.settings().paused)
-    };
+    let runtime = shared.lock().set_preview(on, game, Instant::now());
     // La surveillance recalcule son attente (fin de l'apercu, transition progressive).
     shared.wake.notify();
-    refresh_tray(&app, &runtime, paused);
+    tray::refresh(&app);
     runtime
 }
 
@@ -285,17 +286,17 @@ fn set_preview(
 #[tauri::command]
 fn retry_gpu(app: AppHandle, shared: State<'_, Arc<Shared>>) -> GpuInfo {
     journal::write("Nouvelle tentative de connexion au pilote (manuelle)");
-    let (info, changes, runtime, paused) = {
+    let (info, changes, runtime) = {
         let mut e = shared.lock();
         reload_driver(&mut e, Instant::now());
         let changes = e.take_engine_changes().then(|| settings_event(&e));
-        (e.gpu(), changes, e.runtime().clone(), e.settings().paused)
+        (e.gpu(), changes, e.runtime().clone())
     };
     if let Some(ev) = changes {
         let _ = app.emit("settings", ev);
     }
     let _ = app.emit("runtime", &runtime);
-    refresh_tray(&app, &runtime, paused);
+    tray::refresh(&app);
     info
 }
 
@@ -304,21 +305,24 @@ fn retry_gpu(app: AppHandle, shared: State<'_, Arc<Shared>>) -> GpuInfo {
 /// niveau bureau : on l'applique avant, et on enregistre les reglages.
 #[tauri::command]
 fn prepare_update(app: AppHandle, shared: State<'_, Arc<Shared>>, on: bool) -> Runtime {
-    let (runtime, pending, paused) = {
+    let (runtime, pending) = {
         let mut e = shared.lock();
         let rt = e.set_suspended(on, Instant::now());
         let pending = if on { e.flush() } else { None };
-        (rt, pending, e.settings().paused)
+        (rt, pending)
     };
     if let Some(s) = pending {
         shared.save(&app, &s);
+    }
+    if on {
+        let _ = app.save_window_state(WINDOW_STATE);
     }
     journal::write(if on {
         "Installation d'une mise a jour : niveau bureau applique"
     } else {
         "Installation interrompue : bascule automatique reprise"
     });
-    refresh_tray(&app, &runtime, paused);
+    tray::refresh(&app);
     runtime
 }
 
@@ -403,7 +407,11 @@ fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
     out.push(format!(
         "Détection : retour au bureau après {} ms, transition {}, plein écran = jeu {}{}",
         settings.exit_delay_ms,
-        yes(settings.fade),
+        if settings.fade {
+            format!("{} ms", settings.fade_ms)
+        } else {
+            "non".to_string()
+        },
         yes(settings.fullscreen_auto),
         if settings.fullscreen_auto {
             format!(" (exclus : {})", settings.fullscreen_exclusions.join(", "))
@@ -485,6 +493,12 @@ fn open_logs() -> Result<(), String> {
 #[tauri::command]
 fn list_windows(shared: State<'_, Arc<Shared>>) -> Vec<WindowInfo> {
     shared.lock().list_windows()
+}
+
+/// Fenetres ouvertes qui correspondent a la regle, ou critere qui les ecarte.
+#[tauri::command]
+fn test_rule(shared: State<'_, Arc<Shared>>, game: Game) -> RuleTest {
+    shared.lock().test_rule(&game)
 }
 
 #[tauri::command]
@@ -584,7 +598,7 @@ fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         let mut prev = Runtime::default();
         loop {
-            let (runtime, changed, to_save, paused, engine_changes, gpu, wait) = {
+            let (runtime, changed, to_save, engine_changes, gpu, suggestion, wait) = {
                 let mut e = shared.lock();
                 let now = Instant::now();
                 let gpu = if e.driver_needs_reload(now) {
@@ -592,28 +606,38 @@ fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
                 } else {
                     None
                 };
+                if e.expire_pause(clock_ms(), now) {
+                    journal::write("Fin de la pause : bascule automatique reprise");
+                }
                 let (rt, changed) = e.tick(now);
                 let engine_changes = e.take_engine_changes().then(|| settings_event(&e));
                 (
                     rt,
                     changed,
                     e.take_dirty(now),
-                    e.settings().paused,
                     engine_changes,
                     gpu,
+                    e.take_suggestion(now),
                     e.next_tick(now, poll),
                 )
             };
+            let gpu_changed = gpu.is_some();
             if let Some(info) = gpu {
                 let _ = app.emit("gpu", &info);
             }
+            let edited = engine_changes.is_some();
             if let Some(ev) = engine_changes {
                 let _ = app.emit("settings", ev);
+            }
+            if let Some(w) = suggestion {
+                suggest::notify(&app, &w);
+            }
+            if changed || edited || gpu_changed {
+                tray::refresh(&app);
             }
             if changed {
                 log_transition(&prev, &runtime);
                 let _ = app.emit("runtime", &runtime);
-                refresh_tray(&app, &runtime, paused);
                 prev = runtime;
             }
             if let Some(s) = to_save {
@@ -622,82 +646,6 @@ fn spawn_monitor(app: AppHandle, shared: Arc<Shared>) {
             shared.wake.wait(wait);
         }
     });
-}
-
-fn build_tray(app: &AppHandle, shared: &Arc<Shared>) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Ouvrir Skiu Vibrance", true, None::<&str>)?;
-    let paused = shared.lock().settings().paused;
-    let pause = CheckMenuItem::with_id(
-        app,
-        "pause",
-        "Mettre la bascule en pause",
-        true,
-        paused,
-        None::<&str>,
-    )?;
-    let update = MenuItem::with_id(
-        app,
-        "update",
-        "Rechercher les mises à jour…",
-        true,
-        None::<&str>,
-    )?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &pause, &update, &sep, &quit])?;
-    if let Ok(mut slot) = shared.pause_item.lock() {
-        *slot = Some(pause);
-    }
-
-    let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("Skiu Vibrance")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_main(app),
-            "pause" => {
-                if let Some(shared) = app.try_state::<Arc<Shared>>() {
-                    let (runtime, ev) = {
-                        let mut e = shared.lock();
-                        let rt = e.toggle_pause(Instant::now());
-                        // Deja transmis ici : la surveillance n'a pas a le refaire.
-                        e.take_engine_changes();
-                        (rt, settings_event(&e))
-                    };
-                    let paused = ev.settings.paused;
-                    journal::write(if paused {
-                        "Pause (zone de notification)"
-                    } else {
-                        "Reprise (zone de notification)"
-                    });
-                    set_pause_check(&shared, paused);
-                    refresh_tray(app, &runtime, paused);
-                    let _ = app.emit("settings", ev);
-                    let _ = app.emit("runtime", &runtime);
-                }
-            }
-            "update" => {
-                show_main(app);
-                let _ = app.emit("check-update", ());
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-    builder.build(app)?;
-    Ok(())
 }
 
 pub fn run() {
@@ -712,6 +660,13 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
         ))
+        .plugin(hotkeys::plugin())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(WINDOW_STATE)
+                .build(),
+        )
+        .manage(hotkeys::Active::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_log_dir() {
                 journal::init(&dir);
@@ -742,11 +697,11 @@ pub fn run() {
                 path,
                 save_lock: Mutex::new(()),
                 save_failing: AtomicBool::new(false),
-                pause_item: Mutex::new(None),
                 wake: Wake::default(),
             });
             app.manage(shared.clone());
-            build_tray(app.handle(), &shared)?;
+            tray::build(app.handle(), &shared)?;
+            hotkeys::apply(app.handle());
             {
                 // Deconnexion, arret de Windows ou installateur : la fermeture normale
                 // n'a pas toujours lieu.
@@ -783,7 +738,16 @@ pub fn run() {
             exe_icon,
             missing_files,
             set_autostart,
-            quit_app
+            quit_app,
+            test_rule,
+            hotkeys::refused_hotkeys,
+            library::scan_library,
+            library::resolve_drop,
+            transfer::export_to_file,
+            transfer::pick_import,
+            transfer::apply_import,
+            transfer::backups,
+            transfer::restore_backup
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

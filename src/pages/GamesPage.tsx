@@ -1,13 +1,19 @@
-import { Eye, EyeOff, Folder, FolderOpen, FolderPlus, Gamepad2, Pencil, Plus, ScanSearch, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowDownAZ, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, Gamepad2, GripVertical, Library, ListChecks, Pencil, Plus, ScanSearch, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { AppIcon } from "../components/AppIcon";
+import { BulkBar } from "../components/BulkBar";
+import { LibraryDialog } from "../components/LibraryDialog";
+import { RuleTester } from "../components/RuleTester";
+import { Segmented } from "../components/Segmented";
 import { Slider } from "../components/Slider";
 import { Switch } from "../components/Switch";
 import { WindowPicker } from "../components/WindowPicker";
+import { duplicate, folderKey, matchesQuery, newGame, plain, plural, sameExe, sameRule, sortedGames, undoGames, withoutDuplicates } from "../lib/games";
 import { uid } from "../lib/uid";
 import { useMissingFiles } from "../lib/useMissingFiles";
-import { ANY_EXE, type Game, type GpuInfo, type Patch, type Runtime, type Settings, type Toast, type WindowInfo } from "../types";
+import { useReorder } from "../lib/useReorder";
+import { ANY_EXE, type FoundGame, type Game, type GpuInfo, type Patch, type Runtime, type Settings, type Toast, type WindowInfo } from "../types";
 
 interface Props {
   settings: Settings;
@@ -17,11 +23,6 @@ interface Props {
   preview: (on: boolean, game?: string | null) => void;
   toast: Toast;
 }
-
-const sameExe = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/** Règle simple : le programme seul, sans condition de titre ni de dossier. */
-const plain = (g: Game) => !g.title && !g.folder && g.exe !== ANY_EXE;
 
 /** Nom lisible pour une fenêtre : son titre s'il est court, sinon le nom du fichier. */
 const displayName = (w: WindowInfo) => {
@@ -34,12 +35,6 @@ const parentDir = (path: string) => {
   const i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
   return i > 0 ? path.slice(0, i) : null;
 };
-
-const folderKey = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-
-/** Même règle de détection : même programme, même titre et même dossier. */
-const sameRule = (a: Game, b: Game) =>
-  sameExe(a.exe, b.exe) && (a.title ?? "").toLowerCase() === (b.title ?? "").toLowerCase() && folderKey(a.folder ?? "") === folderKey(b.folder ?? "");
 
 const lastSegment = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -122,7 +117,7 @@ function RuleInput({ value, placeholder, label, onCommit }: { value: string; pla
   );
 }
 
-function RulesPanel({ game, update, toast }: { game: Game; update: (p: Partial<Game>) => void; toast: Toast }) {
+function RulesPanel({ game, update, onDuplicate, toast }: { game: Game; update: (p: Partial<Game>) => void; onDuplicate: () => void; toast: Toast }) {
   const anyExe = game.exe === ANY_EXE;
   const gameDir = game.path ? parentDir(game.path) : null;
 
@@ -183,17 +178,71 @@ function RulesPanel({ game, update, toast }: { game: Game; update: (p: Partial<G
           </button>
         </div>
       </div>
+      <div className="rule-foot">
+        <RuleTester game={game} />
+        <button className="btn sm" onClick={onDuplicate} title="Crée une copie, pour une règle proche">
+          <Copy size={14} /> Dupliquer
+        </button>
+      </div>
     </div>
   );
 }
 
 export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Props) {
   const [adding, setAdding] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const closeFinder = useCallback(() => setFinding(false), []);
+  const [query, setQuery] = useState("");
+  /** Jeux sélectionnés ; `null` hors du mode sélection. */
+  const [selected, setSelected] = useState<Set<string> | null>(null);
   const [rulesOpen, setRulesOpen] = useState<string | null>(null);
   const closePicker = useCallback(() => setAdding(false), []);
   const missing = useMissingFiles(settings.games.flatMap((g) => (g.path && g.exe !== ANY_EXE ? [g.path] : [])));
 
   const update = (id: string, p: Partial<Game>) => patch((s) => ({ games: s.games.map((g) => (g.id === id ? { ...g, ...p } : g)) }));
+
+  const visible = sortedGames(settings).filter((g) => matchesQuery(g, query));
+  const canReorder = settings.gamesSort === "custom" && !query.trim() && !selected && settings.games.length > 1;
+  const reorder = useReorder(
+    visible.map((g) => g.id),
+    (ids) => patch((s) => ({ games: [...s.games].sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)) })),
+  );
+  const byId = new Map(visible.map((g) => [g.id, g]));
+  const shown = canReorder ? reorder.order.flatMap((id) => byId.get(id) ?? []) : visible;
+
+  // La sélection ne porte que sur les jeux affichés : rien n'est modifié hors de la vue.
+  const chosen = new Set(visible.filter((g) => selected?.has(g.id)).map((g) => g.id));
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const bulk = (message: string, change: (games: Game[]) => Game[]) => {
+    const before = settings.games;
+    const ids = chosen;
+    if (runtime.previewing && runtime.previewGameId && ids.has(runtime.previewGameId)) preview(false);
+    patch((s) => ({ games: change(s.games) }));
+    toast(message, { label: "Annuler", run: () => patch((s) => ({ games: undoGames(before, s.games, ids) })) });
+  };
+
+  const copy = (id: string) => {
+    const copyId = uid();
+    patch((s) => ({ games: duplicate(s.games, id, copyId) }));
+    setRulesOpen(copyId);
+    setQuery("");
+    toast("Copie créée : précise son titre ou son dossier");
+  };
+
+  const addFound = (found: FoundGame[]) => {
+    const games = withoutDuplicates(
+      settings.games,
+      found.map((f) => newGame({ name: f.name, exe: ANY_EXE, folder: f.folder, path: f.path ?? null })),
+    );
+    patch((s) => ({ games: [...s.games, ...games] }));
+    setFinding(false);
+    toast(plural(games.length, "jeu ajouté", "jeux ajoutés"));
+  };
 
   const remove = (g: Game) => {
     const index = settings.games.findIndex((x) => x.id === g.id);
@@ -217,7 +266,7 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
       toast("Ce jeu est déjà dans la liste");
       return;
     }
-    patch((s) => ({ games: [...s.games, { id: uid(), name, exe, path: path ?? null, percent: null, enabled: true }] }));
+    patch((s) => ({ games: [...s.games, newGame({ name, exe, path: path ?? null })] }));
     setAdding(false);
     toast(`${name} ajouté`);
   };
@@ -259,7 +308,7 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
         return;
       }
       const name = lastSegment(folder);
-      patch((s) => ({ games: [...s.games, { id: uid(), name, exe: ANY_EXE, folder, path: null, percent: null, enabled: true }] }));
+      patch((s) => ({ games: [...s.games, newGame({ name, exe: ANY_EXE, folder })] }));
       setAdding(false);
       toast(`Dossier ${name} ajouté : tous ses programmes recevront ce niveau`);
     } catch {
@@ -275,33 +324,93 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
           <div className="eyebrow">Bibliothèque · {settings.games.length} jeu{settings.games.length > 1 ? "x" : ""}</div>
           <h1>Tes jeux</h1>
         </div>
-        <button className="btn primary" onClick={() => setAdding(true)}>
-          <Plus size={16} /> Ajouter un jeu
-        </button>
+        <div className="btn-row">
+          <button className="btn" onClick={() => setFinding(true)}>
+            <Library size={16} /> Trouver mes jeux
+          </button>
+          <button className="btn primary" onClick={() => setAdding(true)}>
+            <Plus size={16} /> Ajouter un jeu
+          </button>
+        </div>
       </div>
+
+      {settings.games.length > 1 && (
+        <div className="games-tools">
+          <label className="search">
+            <Search size={15} />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Rechercher un jeu" aria-label="Rechercher un jeu" />
+            {query && (
+              <button className="search-clear" onClick={() => setQuery("")} aria-label="Effacer la recherche">
+                <X size={14} />
+              </button>
+            )}
+          </label>
+          <Segmented
+            label="Ordre des jeux"
+            value={settings.gamesSort}
+            onChange={(gamesSort) => patch({ gamesSort })}
+            options={[
+              { value: "custom", label: "Mon ordre", icon: <GripVertical size={14} /> },
+              { value: "name", label: "Nom", icon: <ArrowDownAZ size={14} /> },
+            ]}
+          />
+          <button className={`btn${selected ? " primary" : ""}`} aria-pressed={!!selected} onClick={() => setSelected(selected ? null : new Set())}>
+            <ListChecks size={16} /> Sélectionner
+          </button>
+        </div>
+      )}
+
+      {selected && settings.games.length > 0 && (
+        <BulkBar
+          count={chosen.size}
+          allOn={visible.length > 0 && chosen.size === visible.length}
+          gpu={gpu}
+          initial={settings.gameDefault}
+          onAll={() => setSelected(chosen.size === visible.length ? new Set() : new Set(visible.map((g) => g.id)))}
+          onChange={(p, done) => bulk(done, (games) => games.map((g) => (chosen.has(g.id) ? { ...g, ...p } : g)))}
+          onRemove={() => {
+            bulk(plural(chosen.size, "jeu retiré", "jeux retirés"), (games) => games.filter((g) => !chosen.has(g.id)));
+            setSelected(null);
+          }}
+          onClose={() => setSelected(null)}
+        />
+      )}
 
       {settings.games.length === 0 ? (
         <div className="glass empty">
           <Gamepad2 size={34} />
           <h3>Aucun jeu pour l'instant</h3>
           <p>Ajoute un jeu pour lui donner son propre niveau de vibrance, ou laisse le niveau par défaut s'appliquer.</p>
-          <button className="btn primary" onClick={() => setAdding(true)}>
-            <Plus size={16} /> Ajouter un jeu
+          <button className="btn primary" onClick={() => setFinding(true)}>
+            <Library size={16} /> Trouver mes jeux
           </button>
         </div>
       ) : (
-        <div className="game-list">
-          {settings.games.map((g) => {
+        <div className="game-list" ref={reorder.list}>
+          {shown.length === 0 && <div className="sheet-empty">Aucun jeu ne correspond à « {query.trim()} ».</div>}
+          {shown.map((g) => {
             const active = runtime.activeGameId === g.id && !settings.paused;
             const previewing = runtime.previewing && runtime.previewGameId === g.id;
             const custom = g.percent != null;
             const value = g.percent ?? settings.gameDefault;
             const open = rulesOpen === g.id;
             const ruled = !!(g.title || g.folder);
+            // À règle égale, le premier jeu de la liste l'emporte : la copie n'agirait jamais.
+            const twin = settings.games.slice(0, settings.games.findIndex((x) => x.id === g.id)).find((x) => sameRule(x, g));
             const lost = !active && !!g.path && g.exe !== ANY_EXE && missing.has(g.path);
             return (
-              <article key={g.id} className={`glass game${active || previewing ? " active" : ""}${g.enabled ? "" : " off"}${open ? " open" : ""}`}>
-                {g.exe === ANY_EXE ? (
+              <article
+                key={g.id}
+                data-id={g.id}
+                className={`glass game${active || previewing ? " active" : ""}${g.enabled ? "" : " off"}${open ? " open" : ""}${reorder.dragging === g.id ? " dragging" : ""}`}
+              >
+                {selected && <input type="checkbox" checked={chosen.has(g.id)} onChange={() => toggle(g.id)} aria-label={`Sélectionner ${g.name}`} />}
+                {canReorder && (
+                  <button className="grip" {...reorder.handle(g.id)} aria-label={`Déplacer ${g.name} (flèches haut et bas)`} title="Glisser pour déplacer">
+                    <GripVertical size={16} />
+                  </button>
+                )}
+                {g.exe === ANY_EXE && !g.path ? (
                   <span className="game-logo folder">
                     <Folder size={20} />
                   </span>
@@ -315,6 +424,11 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
                     {previewing && <span className="live-badge">Aperçu</span>}
                   </div>
                   <code title={g.path ?? ruleText(g)}>{ruleText(g)}</code>
+                  {twin && (
+                    <div className="game-lost">
+                      <TriangleAlert size={12} /> Même règle que {twin.name}
+                    </div>
+                  )}
                   {lost && (
                     <div className="game-lost" title={`Introuvable : ${g.path}`}>
                       <TriangleAlert size={12} /> Fichier introuvable
@@ -368,12 +482,14 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
                 <button className="round ghost" onClick={() => remove(g)} aria-label={`Supprimer ${g.name}`} title="Supprimer">
                   <Trash2 size={16} />
                 </button>
-                {open && <RulesPanel game={g} update={(p) => update(g.id, p)} toast={toast} />}
+                {open && <RulesPanel game={g} update={(p) => update(g.id, p)} onDuplicate={() => copy(g.id)} toast={toast} />}
               </article>
             );
           })}
         </div>
       )}
+
+      {finding && <LibraryDialog onAdd={addFound} onClose={closeFinder} />}
 
       {adding && (
         <WindowPicker

@@ -238,7 +238,7 @@ p { color: var(--text2); line-height: 1.45; }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 
-@media (max-width: 1060px) { .fader-grid { grid-template-columns: 1fr; } .game-main { width: 170px; } }
+@media (max-width: 1060px) { .fader-grid { grid-template-columns: 1fr; } .game-main { width: 160px; } .game { gap: 11px; padding: 14px; } .game-slider { gap: 10px; } .game-val { width: 80px; } }
 
 /* Lot 4 : détection */
 .round.ghost.tool:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
@@ -284,3 +284,43 @@ p { color: var(--text2); line-height: 1.45; }
 .update-dialog .release-notes { margin: 0; overflow-y: auto; min-height: 60px; }
 .update-dialog .progress { margin: 0; flex: none; }
 .update-dialog footer { display: flex; justify-content: flex-end; gap: 10px; padding: 0; margin-top: 6px; border: 0; }
+
+/* Lot 0.9 : bibliothèque, sélection, raccourcis, sauvegardes */
+input[type="checkbox"] { width: 17px; height: 17px; flex: none; accent-color: var(--accent); cursor: pointer; }
+input[type="checkbox"]:disabled { cursor: default; }
+.btn-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; }
+.notice.info { background: var(--accent-soft); color: var(--accent); align-items: center; }
+.notice .btn.primary { color: #fff; }
+.games-tools { display: flex; align-items: center; gap: 10px; }
+.games-tools .search { flex: 1; margin: 0; min-width: 0; }
+.games-tools .segmented { flex: none; }
+.search-clear { display: grid; place-items: center; padding: 2px; color: var(--text3); }
+.grip { display: grid; place-items: center; width: 22px; height: 34px; margin: 0 -8px 0 -10px; padding: 0; flex: none; color: var(--text3); cursor: grab; touch-action: none; border-radius: 8px; }
+.grip:hover { color: var(--text); }
+.game.dragging { box-shadow: 0 14px 34px rgba(0,0,0,.2), 0 0 0 1.5px var(--accent); position: relative; z-index: 2; transition: none; }
+.game.dragging .grip { cursor: grabbing; }
+.bulk { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 12px 18px; border-radius: 18px; }
+.bulk-all, .lib-all { display: flex; align-items: center; gap: 9px; font-weight: 550; cursor: pointer; white-space: nowrap; }
+.bulk-level { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 330px; }
+.bulk-actions { display: flex; align-items: center; gap: 6px; }
+.rule-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.rule-test { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.rule-test p { display: flex; gap: 6px; font-size: 12.5px; padding-top: 5px; user-select: text; overflow-wrap: anywhere; }
+.rule-test p svg { flex: none; margin-top: 2px; }
+.rule-test .ok svg { color: var(--ok); } .rule-test .warn svg { color: var(--warn); }
+.lib-all { padding: 6px 22px 4px; }
+.lib-group h4 { display: flex; align-items: baseline; gap: 8px; padding: 12px 10px 4px; font-size: 12.5px; font-weight: 650; }
+.lib-group h4 span { color: var(--text3); font-weight: 500; }
+.lib-error { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; color: var(--warn); }
+label.sheet-row { cursor: pointer; }
+.sheet-row.known { opacity: .55; cursor: default; }
+.sheet-row-text code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hotkey-ctl { display: flex; align-items: center; gap: 6px; }
+.hotkey { min-width: 170px; padding: 8px 14px; border-radius: 10px; background: var(--rail); font-weight: 550; font-size: 13px; }
+.hotkey.on { box-shadow: 0 0 0 2px var(--accent); color: var(--accent); }
+.row .hotkey-bad { display: flex; align-items: center; gap: 5px; color: var(--warn); }
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 8px 20px 18px; }
+.compare div { background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; }
+.compare dt { font-size: 12px; color: var(--text3); } .compare dd { margin: 2px 0 0; font-weight: 550; font-size: 13px; }
+.drop-zone { position: fixed; inset: 12px; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 2px dashed var(--accent); border-radius: 22px; background: color-mix(in srgb, var(--bg) 86%, transparent); color: var(--accent); pointer-events: none; }
+.drop-zone strong { font-size: 18px; color: var(--text); } .drop-zone span { color: var(--text2); }

@@ -13,5 +13,6 @@ pub trait Dvc: Send {
 /// Acces au systeme : fenetre au premier plan, liste des fenetres.
 pub trait Sys: Send {
     fn foreground(&mut self) -> Option<Fg>;
+    /// Fenetres visibles et titrees ; un programme peut en avoir plusieurs.
     fn windows(&mut self) -> Vec<WindowInfo>;
 }

@@ -7,7 +7,7 @@
 //! Pour verifier les types Windows depuis Linux :
 //! `RUSTFLAGS="--cfg skiu_typecheck" cargo check -p skiu-win`
 
-use skiu_core::{Dvc, Fg, GpuInfo, Sys, WindowInfo};
+use skiu_core::{Dvc, Fg, Game, GpuInfo, LauncherScan, Sys, WindowInfo};
 
 #[cfg(any(windows, skiu_typecheck))]
 mod clock;
@@ -16,7 +16,11 @@ mod foreground;
 #[cfg(any(windows, skiu_typecheck))]
 mod icon;
 #[cfg(any(windows, skiu_typecheck))]
+mod launchers;
+#[cfg(any(windows, skiu_typecheck))]
 mod nvapi;
+#[cfg(any(windows, skiu_typecheck))]
+mod registry;
 #[cfg(any(windows, skiu_typecheck))]
 mod session;
 #[cfg(any(windows, skiu_typecheck))]
@@ -131,6 +135,19 @@ pub fn on_foreground_change(f: impl Fn() + Send + Sync + 'static) -> bool {
     }
 }
 
+/// Jeux installes par les lanceurs presents ; `games` : liste actuelle de l'utilisateur.
+pub fn scan_launchers(games: &[Game]) -> Vec<LauncherScan> {
+    #[cfg(any(windows, skiu_typecheck))]
+    {
+        launchers::scan(games)
+    }
+    #[cfg(not(any(windows, skiu_typecheck)))]
+    {
+        let _ = games;
+        Vec::new()
+    }
+}
+
 /// Icone d'un executable sous forme de `data:image/png;base64,...`, prete pour une balise `<img>`.
 pub fn exe_icon_data_url(path: &str) -> Option<String> {
     #[cfg(any(windows, skiu_typecheck))]
@@ -221,6 +238,21 @@ mod tests {
         let offset = utc_offset_minutes();
         assert!((-12 * 60..=14 * 60).contains(&offset), "{offset}");
         assert_eq!(offset % 15, 0);
+    }
+
+    /// Lecture seule des lanceurs de ce PC : `cargo test -p skiu-win launchers -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn launchers_of_this_pc() {
+        let start = std::time::Instant::now();
+        for l in scan_launchers(&[]) {
+            println!("{} : {} jeu(x) {:?}", l.launcher, l.games.len(), l.error);
+            for g in l.games {
+                println!("  {} | {} | {:?}", g.name, g.folder, g.path);
+            }
+        }
+        println!("{:?}", start.elapsed());
     }
 
     #[cfg(windows)]

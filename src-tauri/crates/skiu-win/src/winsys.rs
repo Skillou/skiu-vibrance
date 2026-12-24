@@ -215,10 +215,7 @@ impl Sys for WinSys {
                     continue;
                 };
                 let exe = file_name(&path);
-                let lower = exe.to_lowercase();
-                if IGNORED.contains(&lower.as_str())
-                    || out.iter().any(|w| w.exe.eq_ignore_ascii_case(&exe))
-                {
+                if IGNORED.contains(&exe.to_lowercase().as_str()) {
                     continue;
                 }
                 out.push(WindowInfo {

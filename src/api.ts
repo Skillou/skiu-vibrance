@@ -1,8 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import pkg from "../package.json";
-import type { AppState, GpuInfo, Picked, Runtime, Settings, SettingsEvent, WindowInfo } from "./types";
+import { folderKey } from "./lib/games";
+import {
+  ANY_EXE,
+  type AppState,
+  type BackupInfo,
+  type Dropped,
+  type FileDrop,
+  type Game,
+  type GpuInfo,
+  type LauncherScan,
+  type Picked,
+  type RefusedHotkeys,
+  type RuleTest,
+  type Runtime,
+  type Settings,
+  type SettingsEvent,
+  type WindowInfo,
+} from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -15,6 +33,9 @@ const demo = {
       desktop: 55,
       gameDefault: 80,
       paused: false,
+      pauseUntil: null,
+      pauseUntilRestart: false,
+      gamesSort: "custom",
       scope: "gameMonitor",
       restoreOnExit: true,
       closeToTray: true,
@@ -22,6 +43,9 @@ const demo = {
       autoUpdate: true,
       exitDelayMs: 1500,
       fade: false,
+      fadeMs: 500,
+      suggestGames: true,
+      hotkeys: { enabled: false, pause: "Ctrl+Shift+F9", up: "Ctrl+Shift+F11", down: "Ctrl+Shift+F10" },
       fullscreenAuto: false,
       fullscreenExclusions: ["chrome.exe", "msedge.exe", "firefox.exe", "vlc.exe"],
       games: [
@@ -43,7 +67,13 @@ const demo = {
       displays: 2,
       error: null,
     },
-    runtime: { previewing: false, appliedPercent: 55, activeGameId: null, activeGameName: null },
+    runtime: {
+      previewing: false,
+      appliedPercent: 55,
+      activeGameId: null,
+      activeGameName: null,
+      unknownApp: { exe: "HadesII.exe", title: "Hades II", path: null },
+    },
     rev: 0,
     autostart: false,
     version: pkg.version,
@@ -51,10 +81,31 @@ const demo = {
   } as AppState,
 };
 
+const demoWindows: WindowInfo[] = [
+  { exe: "eldenring.exe", title: "ELDEN RING™", path: String.raw`D:\Jeux\ELDEN RING\eldenring.exe` },
+  { exe: "RocketLeague.exe", title: "Rocket League (64-bit, DX11)", path: null },
+  { exe: "Overwatch.exe", title: "Overwatch", path: null },
+  { exe: "javaw.exe", title: "Minecraft 1.21", path: String.raw`C:\Java\javaw.exe` },
+  { exe: "chrome.exe", title: "Skiu — Google Chrome", path: null },
+];
+const demoBackups: { info: BackupInfo; settings: Settings }[] = [];
+let demoSettings: (ev: SettingsEvent) => void = () => {};
+
+/** Réglages remplacés par le « moteur » de démonstration (import, sauvegarde). */
+function demoReplace(settings: Settings) {
+  const old = demo.state.settings;
+  demoBackups.unshift({ info: { savedAt: Date.now(), games: old.games.length, desktop: old.desktop, gameDefault: old.gameDefault }, settings: old });
+  demo.state.settings = structuredClone(settings);
+  demo.state.rev++;
+  demoSettings({ settings: structuredClone(settings), rev: demo.state.rev });
+}
+
 function demoRuntime(): Runtime {
   const s = demo.state.settings;
   const rt = demo.state.runtime;
   const g = s.games.find((x) => x.id === rt.previewGameId);
+  const u = rt.unknownApp;
+  if (u && (s.fullscreenExclusions.includes(u.exe.toLowerCase()) || s.games.some((x) => x.exe === u.exe))) rt.unknownApp = null;
   return { ...rt, appliedPercent: rt.previewing ? (g?.percent ?? s.gameDefault) : s.desktop };
 }
 
@@ -108,12 +159,70 @@ export const api = {
   async listWindows(): Promise<WindowInfo[]> {
     if (isTauri) return invoke<WindowInfo[]>("list_windows");
     await sleep(120);
+    return demoWindows;
+  },
+  /** Fenêtres ouvertes reconnues par la règle de `game`, ou critère qui les écarte. */
+  async testRule(game: Game): Promise<RuleTest> {
+    if (isTauri) return invoke<RuleTest>("test_rule", { game });
+    const exe = demoWindows.filter((w) => game.exe === ANY_EXE || w.exe.toLowerCase() === game.exe.toLowerCase());
+    if (!exe.length) return { matches: [], blocker: "program", near: [] };
+    const title = exe.filter((w) => !game.title || w.title.toLowerCase().includes(game.title.toLowerCase()));
+    if (!title.length) return { matches: [], blocker: "title", near: exe };
+    const matches = title.filter((w) => !game.folder || w.path?.toLowerCase().startsWith(`${folderKey(game.folder)}\\`));
+    return matches.length ? { matches, near: [] } : { matches, blocker: "folder", near: title };
+  },
+  /** Jeux installés, par lanceur présent sur le PC. */
+  async scanLibrary(): Promise<LauncherScan[]> {
+    if (isTauri) return invoke<LauncherScan[]>("scan_library");
+    await sleep(300);
+    const q = new URLSearchParams(location.search).get("scan");
+    if (q === "none") return [];
+    if (q === "empty") return [{ launcher: "Steam", games: [] }];
+    const dir = String.raw`D:\Steam\steamapps\common`;
+    const known = (folder: string) => demo.state.settings.games.some((g) => folderKey(g.folder ?? "") === folderKey(folder));
+    const found = (name: string, folder: string) => ({ name, folder, path: null, known: known(folder) });
     return [
-      { exe: "eldenring.exe", title: "ELDEN RING™", path: null },
-      { exe: "RocketLeague.exe", title: "Rocket League (64-bit, DX11)", path: null },
-      { exe: "Overwatch.exe", title: "Overwatch", path: null },
-      { exe: "chrome.exe", title: "Skiu — Google Chrome", path: null },
+      { launcher: "Steam", games: [found("Hades II", `${dir}\\Hades II`), found("Hollow Knight", `${dir}\\Hollow Knight`)] },
+      { launcher: "Epic Games", games: [found("Fortnite", String.raw`D:\Epic\Fortnite`)] },
+      { launcher: "GOG", games: [], error: "illisible" },
     ];
+  },
+  /** Programmes désignés par des fichiers déposés (.exe ou raccourci). */
+  async resolveDrop(paths: string[]): Promise<Dropped[]> {
+    if (isTauri) return invoke<Dropped[]>("resolve_drop", { paths });
+    return paths.map((path) => {
+      const file = path.split("\\").pop()!;
+      return /\.exe$/i.test(file) ? { file, game: { name: file.slice(0, -4), exe: file, path } } : { file, error: /\.url$/i.test(file) ? "launcher" : "type" };
+    });
+  },
+  /** Raccourcis globaux refusés par Windows. */
+  async refusedHotkeys(): Promise<RefusedHotkeys> {
+    if (isTauri) return invoke<RefusedHotkeys>("refused_hotkeys");
+    return { pause: false, up: true, down: false };
+  },
+  /** `false` si l'utilisateur annule. */
+  async exportSettings(): Promise<boolean> {
+    if (isTauri) return invoke<boolean>("export_to_file");
+    return true;
+  },
+  /** Lit un fichier de réglages sans l'appliquer ; `null` si l'utilisateur annule. */
+  async pickImport(): Promise<Settings | null> {
+    if (isTauri) return invoke<Settings | null>("pick_import");
+    if (new URLSearchParams(location.search).get("import") === "bad") throw new Error("invalide");
+    return { ...structuredClone(demo.state.settings), desktop: 62, games: demo.state.settings.games.slice(0, 2) };
+  },
+  async applyImport(settings: Settings): Promise<void> {
+    if (isTauri) return invoke<void>("apply_import", { settings });
+    demoReplace(settings);
+  },
+  async backups(): Promise<BackupInfo[]> {
+    if (isTauri) return invoke<BackupInfo[]>("backups");
+    return demoBackups.map((b) => b.info);
+  },
+  async restoreBackup(savedAt: number): Promise<void> {
+    if (isTauri) return invoke<void>("restore_backup", { savedAt });
+    const b = demoBackups.find((x) => x.info.savedAt === savedAt);
+    if (b) demoReplace(b.settings);
   },
   async pickExe(): Promise<Picked | null> {
     if (isTauri) return invoke<Picked | null>("pick_exe");
@@ -152,8 +261,23 @@ export const api = {
     if (!isTauri) return () => {};
     return listen("check-update", () => cb());
   },
-  async onSettings(cb: (ev: SettingsEvent) => void): Promise<() => void> {
+  async onHotkeys(cb: (r: RefusedHotkeys) => void): Promise<() => void> {
     if (!isTauri) return () => {};
+    return listen<RefusedHotkeys>("hotkeys", (e) => cb(e.payload));
+  },
+  async onFileDrop(cb: (ev: FileDrop) => void): Promise<() => void> {
+    if (!isTauri) {
+      const on = (e: Event) => cb((e as CustomEvent<FileDrop>).detail);
+      window.addEventListener("demo-drop", on);
+      return () => window.removeEventListener("demo-drop", on);
+    }
+    return getCurrentWebview().onDragDropEvent(({ payload: p }) => cb(p.type === "drop" ? { type: "drop", paths: p.paths } : { type: p.type === "leave" ? "leave" : "over" }));
+  },
+  async onSettings(cb: (ev: SettingsEvent) => void): Promise<() => void> {
+    if (!isTauri) {
+      demoSettings = cb;
+      return () => {};
+    }
     return listen<SettingsEvent>("settings", (e) => cb(e.payload));
   },
   /** Pilote rechargé (connecté après le démarrage, ou après une mise à jour du pilote). */

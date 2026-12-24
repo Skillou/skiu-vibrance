@@ -2,13 +2,28 @@ import { ArrowDownCircle, Gamepad2, Minus, Settings2, SlidersHorizontal, Square,
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauri, win } from "./api";
 import { UpdateDialog } from "./components/UpdateDialog";
+import { newGame, plural, withoutDuplicates } from "./lib/games";
+import { usePauseText } from "./lib/pause";
+import { useFileDrop } from "./lib/useFileDrop";
 import { GamesPage } from "./pages/GamesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VibrancePage } from "./pages/VibrancePage";
-import type { AppState, Patch, Runtime, Settings, Toast, ToastAction } from "./types";
+import type { AppState, Dropped, Patch, Runtime, Settings, Toast, ToastAction } from "./types";
 import { useUpdater } from "./updater";
 
 type Tab = "vibrance" | "games" | "settings";
+
+/** Ligne d'état de la pause : « Reprise dans 42 min ». */
+function PauseLine({ settings }: { settings: Settings }) {
+  return <>{usePauseText(settings)}</>;
+}
+
+/** Raison pour laquelle un fichier déposé n'a pas été ajouté. */
+function refusal({ file, error }: Dropped) {
+  if (error === "launcher") return `${file} est un raccourci de lanceur : utilise « Trouver mes jeux »`;
+  if (error === "missing") return `Le programme visé par ${file} n'existe plus`;
+  return `${file} n'est pas un jeu : dépose un .exe ou un raccourci vers un .exe`;
+}
 
 /** Fusion à trois voies : les champs modifiés localement depuis `base` l'emportent sur `theirs`. */
 function mergeSettings(base: Settings, ours: Settings, theirs: Settings): Settings {
@@ -132,6 +147,20 @@ export function App() {
     }
   }, [toast]);
 
+  const dropping = useFileDrop((files) => {
+    const current = latest.current;
+    if (!current) return;
+    const games = files.flatMap((f) => (f.game ? [newGame(f.game)] : []));
+    const added = withoutDuplicates(current.games, games);
+    if (added.length) patch((s) => ({ games: [...s.games, ...added] }));
+    if (games.length) setTab("games");
+    const refused = files.find((f) => !f.game);
+    if (refused) toast(refusal(refused) + (added.length ? ` (${plural(added.length, "jeu ajouté", "jeux ajoutés")})` : ""));
+    else if (added.length === 1) toast(`${added[0].name} ajouté`);
+    else if (added.length) toast(`${added.length} jeux ajoutés`);
+    else toast(files.length ? "Ce jeu est déjà dans la liste" : "Impossible de lire ce fichier");
+  });
+
   const setAutostart = useCallback(
     (v: boolean) => {
       setAutostartState(v);
@@ -227,7 +256,7 @@ export function App() {
             <span className={`dot ${state.gpu.available ? (settings.paused ? "warn" : "ok") : "bad"}`} />
             <div>
               <strong>{!state.gpu.available ? "GPU indisponible" : settings.paused ? "En pause" : inGame ? "En jeu" : "Surveillance active"}</strong>
-              <span>{state.gpu.available ? state.gpu.name.replace(/^NVIDIA\s+/i, "") : "NVIDIA requis"}</span>
+              <span>{!state.gpu.available ? "NVIDIA requis" : settings.paused ? <PauseLine settings={settings} /> : state.gpu.name.replace(/^NVIDIA\s+/i, "")}</span>
             </div>
           </div>
         </aside>
@@ -240,6 +269,14 @@ export function App() {
           )}
         </main>
       </div>
+
+      {dropping && (
+        <div className="drop-zone">
+          <Gamepad2 size={34} />
+          <strong>Dépose un jeu ici</strong>
+          <span>Un programme .exe ou son raccourci</span>
+        </div>
+      )}
 
       <UpdateDialog current={state.version} updater={updater} />
 

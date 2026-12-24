@@ -4,16 +4,24 @@
 //! moteur sans carte NVIDIA ni Windows.
 
 mod engine;
+mod library;
 mod model;
 mod privacy;
 mod store;
 mod traits;
 
 pub use engine::{
-    Engine, PREVIEW_MAX, RELOAD_AFTER, RELOAD_FIRST, RELOAD_MAX, RESYNC_EVERY, SAVE_DEBOUNCE,
-    SAVE_RETRY,
+    app_name, Engine, PREVIEW_MAX, RELOAD_AFTER, RELOAD_FIRST, RELOAD_MAX, RESYNC_EVERY,
+    SAVE_DEBOUNCE, SAVE_RETRY,
+};
+pub use library::{
+    epic_app, gaming_root, guess_main_exe, is_known, shortcut_target, steam_app, steam_libraries,
+    xbox_config, FoundGame, LauncherScan,
 };
 pub use model::*;
 pub use privacy::mask_home;
-pub use store::{load_settings, save_settings};
+pub use store::{
+    backup, export_settings, list_backups, load_settings, parse_import, read_backup, save_settings,
+    BackupInfo, BACKUP_EVERY,
+};
 pub use traits::{Dvc, Sys};

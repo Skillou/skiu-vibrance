@@ -22,6 +22,16 @@ pub enum Theme {
     Dark,
 }
 
+/// Ordre d'affichage de la liste des jeux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum GamesSort {
+    /// Ordre de la liste, choisi par l'utilisateur.
+    #[default]
+    Custom,
+    Name,
+}
+
 fn yes() -> bool {
     true
 }
@@ -31,6 +41,10 @@ pub const ANY_EXE: &str = "*";
 
 /// Delai maximal avant le retour au niveau bureau (ms).
 pub const EXIT_DELAY_MAX: u32 = 10_000;
+
+/// Bornes de la duree d'une transition progressive (ms).
+pub const FADE_MS_MIN: u32 = 50;
+pub const FADE_MS_MAX: u32 = 5_000;
 
 /// Programmes jamais consideres comme des jeux en mode « plein ecran = jeu »
 /// (bureau, ecran de verrouillage, menus de Windows, l'application elle-meme).
@@ -75,7 +89,7 @@ pub fn default_fullscreen_exclusions() -> Vec<String> {
 }
 
 /// Dossier compare sans casse, separateurs unifies et sans `\` final.
-fn folder_key(folder: &str) -> String {
+pub(crate) fn folder_key(folder: &str) -> String {
     folder
         .replace('/', "\\")
         .trim_end_matches('\\')
@@ -149,6 +163,52 @@ impl Game {
         true
     }
 
+    /// Compare la regle aux fenetres ouvertes : celles qui correspondent, ou a defaut
+    /// le critere qui les ecarte toutes.
+    pub fn test_rule(&self, windows: &[WindowInfo]) -> RuleTest {
+        let only = |rule: Game| -> Vec<WindowInfo> {
+            windows
+                .iter()
+                .filter(|w| rule.matches(&Fg::from(*w)))
+                .cloned()
+                .collect()
+        };
+        let matches = only(self.clone());
+        if !matches.is_empty() {
+            return RuleTest {
+                matches,
+                ..RuleTest::default()
+            };
+        }
+        let by_exe = only(Game {
+            title: None,
+            folder: None,
+            ..self.clone()
+        });
+        if by_exe.is_empty() {
+            return RuleTest {
+                blocker: Some(RuleBlocker::Program),
+                ..RuleTest::default()
+            };
+        }
+        let by_title = only(Game {
+            folder: None,
+            ..self.clone()
+        });
+        // Le titre n'est en cause que si aucune fenetre du programme ne le porte.
+        let (blocker, near) = if by_title.is_empty() {
+            (RuleBlocker::Title, by_exe)
+        } else {
+            (RuleBlocker::Folder, by_title)
+        };
+        RuleTest {
+            blocker: Some(blocker),
+            // Regle « tout programme » : citer toutes les fenetres n'aiderait pas.
+            near: if self.any_exe() { Vec::new() } else { near },
+            ..RuleTest::default()
+        }
+    }
+
     /// Precision de la regle : la plus precise l'emporte quand plusieurs correspondent
     /// (un `launcher.exe` d'un dossier donne passe avant un `launcher.exe` quelconque).
     pub fn specificity(&self) -> u8 {
@@ -172,6 +232,28 @@ impl Game {
     }
 }
 
+/// Raccourcis clavier globaux, ex. `Ctrl+Shift+F9`. Vide : pas de raccourci pour cette action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Hotkeys {
+    pub enabled: bool,
+    pub pause: String,
+    pub up: String,
+    pub down: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            // A activer soi-meme : un raccourci global est pris a toutes les applications.
+            enabled: false,
+            pause: "Ctrl+Shift+F9".into(),
+            down: "Ctrl+Shift+F10".into(),
+            up: "Ctrl+Shift+F11".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -180,7 +262,12 @@ pub struct Settings {
     /// Niveau par defaut en jeu, en %.
     pub game_default: i32,
     pub games: Vec<Game>,
+    pub games_sort: GamesSort,
     pub paused: bool,
+    /// Fin de la pause (ms depuis 1970), ou `None` si elle n'a pas d'heure de fin.
+    pub pause_until: Option<u64>,
+    /// La pause prend fin au prochain demarrage de l'application.
+    pub pause_until_restart: bool,
     pub scope: Scope,
     pub restore_on_exit: bool,
     pub close_to_tray: bool,
@@ -192,10 +279,15 @@ pub struct Settings {
     pub exit_delay_ms: u32,
     /// Passage progressif d'un niveau a l'autre plutot qu'une bascule immediate.
     pub fade: bool,
+    /// Duree (ms) de ce passage progressif.
+    pub fade_ms: u32,
     /// Toute application en plein ecran (hors exclusions) recoit le niveau « en jeu ».
     pub fullscreen_auto: bool,
     /// Programmes (`.exe`) exclus du mode « plein ecran = jeu ».
     pub fullscreen_exclusions: Vec<String>,
+    /// Propose d'ajouter une application inconnue passee en plein ecran.
+    pub suggest_games: bool,
+    pub hotkeys: Hotkeys,
 }
 
 impl Default for Settings {
@@ -204,7 +296,10 @@ impl Default for Settings {
             desktop: 50,
             game_default: 80,
             games: Vec::new(),
+            games_sort: GamesSort::Custom,
             paused: false,
+            pause_until: None,
+            pause_until_restart: false,
             scope: Scope::All,
             restore_on_exit: true,
             close_to_tray: true,
@@ -212,8 +307,11 @@ impl Default for Settings {
             auto_update: true,
             exit_delay_ms: 1500,
             fade: false,
+            fade_ms: 500,
             fullscreen_auto: false,
             fullscreen_exclusions: default_fullscreen_exclusions(),
+            suggest_games: true,
+            hotkeys: Hotkeys::default(),
         }
     }
 }
@@ -224,6 +322,11 @@ impl Settings {
         self.desktop = self.desktop.clamp(0, 100);
         self.game_default = self.game_default.clamp(0, 100);
         self.exit_delay_ms = self.exit_delay_ms.min(EXIT_DELAY_MAX);
+        self.fade_ms = self.fade_ms.clamp(FADE_MS_MIN, FADE_MS_MAX);
+        if !self.paused {
+            self.pause_until = None;
+            self.pause_until_restart = false;
+        }
         let mut excl: Vec<String> = Vec::new();
         for x in &self.fullscreen_exclusions {
             let x = x.trim().to_lowercase();
@@ -250,9 +353,11 @@ impl Settings {
                 }
             }
         }
-        let mut seen: Vec<String> = Vec::new();
+        // Une copie (autre nom) garde sa place le temps que sa regle soit precisee : a regle
+        // egale, le premier jeu de la liste l'emporte.
+        let mut seen: Vec<(String, String)> = Vec::new();
         self.games.retain(|g| {
-            let key = g.rule_key();
+            let key = (g.rule_key(), g.name.trim().to_lowercase());
             // « Tout programme » sans dossier ni titre engloberait tout : refuse.
             let unbounded = g.any_exe() && g.title.is_none() && g.folder.is_none();
             if g.exe.is_empty() || unbounded || seen.contains(&key) {
@@ -382,6 +487,8 @@ pub struct Runtime {
     pub preview_game_id: Option<String>,
     /// Application en plein ecran traitee comme un jeu (mode « plein ecran = jeu »).
     pub fullscreen_app: Option<WindowInfo>,
+    /// Derniere application vue en plein ecran, ni dans la liste des jeux ni exclue.
+    pub unknown_app: Option<WindowInfo>,
     /// Le jeu a quitte le premier plan : retour au bureau a la fin du delai de sortie.
     pub leaving: bool,
     /// Niveau actuellement applique au premier ecran.
@@ -407,6 +514,36 @@ pub struct WindowInfo {
     pub exe: String,
     pub title: String,
     pub path: Option<String>,
+}
+
+impl From<&WindowInfo> for Fg {
+    fn from(w: &WindowInfo) -> Self {
+        Fg {
+            exe: w.exe.clone(),
+            path: w.path.clone(),
+            title: w.title.clone(),
+            ..Fg::default()
+        }
+    }
+}
+
+/// Critere d'une regle qu'aucune fenetre ouverte ne remplit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleBlocker {
+    Program,
+    Title,
+    Folder,
+}
+
+/// Resultat du test d'une regle sur les fenetres ouvertes.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleTest {
+    pub matches: Vec<WindowInfo>,
+    pub blocker: Option<RuleBlocker>,
+    /// Fenetres ecartees par ce seul critere.
+    pub near: Vec<WindowInfo>,
 }
 
 #[cfg(test)]
@@ -584,6 +721,75 @@ mod tests {
         assert_eq!(s.games[3].name, "C:");
         let ids: std::collections::HashSet<&str> = s.games.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids.len(), 4, "identifiants uniques");
+    }
+
+    #[test]
+    fn duplicate_with_another_name_is_kept() {
+        let g = |name: &str| Game {
+            name: name.into(),
+            exe: "javaw.exe".into(),
+            ..Game::default()
+        };
+        let mut s = Settings {
+            games: vec![g("Minecraft"), g("Minecraft (copie)"), g("minecraft ")],
+            ..Settings::default()
+        };
+        s.sanitize();
+        let names: Vec<&str> = s.games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Minecraft", "Minecraft (copie)"]);
+        assert_ne!(s.games[0].id, s.games[1].id);
+    }
+
+    #[test]
+    fn pause_limits_only_survive_while_paused() {
+        let mut s = Settings {
+            pause_until: Some(5),
+            pause_until_restart: true,
+            fade_ms: 0,
+            ..Settings::default()
+        };
+        s.sanitize();
+        assert_eq!((s.pause_until, s.pause_until_restart), (None, false));
+        assert_eq!(s.fade_ms, FADE_MS_MIN);
+    }
+
+    #[test]
+    fn rule_test_names_the_failing_criterion() {
+        let w = |exe: &str, title: &str, path: &str| WindowInfo {
+            exe: exe.into(),
+            title: title.into(),
+            path: Some(path.into()),
+        };
+        let open = [
+            w("javaw.exe", "Minecraft 1.21", r"C:\Java\javaw.exe"),
+            w("javaw.exe", "Editeur", r"C:\Java\javaw.exe"),
+            w("a.exe", "A", r"D:\Jeux\a.exe"),
+        ];
+        let rule = |exe: &str, title: Option<&str>, folder: Option<&str>| {
+            Game {
+                exe: exe.into(),
+                title: title.map(Into::into),
+                folder: folder.map(Into::into),
+                ..Game::default()
+            }
+            .test_rule(&open)
+        };
+        let ok = rule("JAVAW.exe", Some("minecraft"), None);
+        assert_eq!((ok.matches.len(), ok.blocker), (1, None));
+        assert_eq!(
+            rule("b.exe", None, None).blocker,
+            Some(RuleBlocker::Program)
+        );
+        let title = rule("javaw.exe", Some("Terraria"), None);
+        assert_eq!(title.blocker, Some(RuleBlocker::Title));
+        assert_eq!(title.near.len(), 2);
+        let folder = rule("javaw.exe", Some("Minecraft"), Some(r"D:\Jeux"));
+        assert_eq!(folder.blocker, Some(RuleBlocker::Folder));
+        assert_eq!(folder.near, [open[0].clone()]);
+        let any = rule(ANY_EXE, None, Some(r"E:\"));
+        assert_eq!(any.blocker, Some(RuleBlocker::Folder));
+        assert!(any.near.is_empty());
+        assert_eq!(rule(ANY_EXE, None, Some(r"D:\")).matches.len(), 1);
     }
 
     #[test]

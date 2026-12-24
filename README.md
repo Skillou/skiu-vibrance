@@ -12,10 +12,19 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
   sur l'écran du jeu seulement ou sur tous les écrans, y compris les jeux UWP / Xbox
   (hébergés par `ApplicationFrameHost.exe`).
 - **Délai avant le retour au bureau** (aucun à 5 s, 1,5 s par défaut) : un Alt+Tab rapide ne fait
-  pas clignoter les couleurs. **Transition progressive** facultative (une demi-seconde).
+  pas clignoter les couleurs. **Transition progressive** facultative (0,25 à 2 s).
 - **Règles de détection** par jeu : titre de fenêtre (pour `javaw.exe`, `launcher.exe`…), dossier
   d'installation, ou **dossier entier** (tous les programmes d'une bibliothèque Steam, par exemple).
   La règle la plus précise l'emporte ; une règle désactivée bloque aussi les autres.
+  « Tester la règle » montre les fenêtres reconnues, ou le critère qui bloque ; « Dupliquer » part d'une règle existante.
+- **Trouver mes jeux** : jeux installés avec Steam, Epic Games, GOG, Battle.net, Riot Games, EA, Ubisoft
+  Connect et Xbox, à cocher. Un `.exe` ou un raccourci se dépose aussi directement sur la fenêtre.
+- **Jeu inconnu** passé en plein écran : une notification Windows, l'écran principal et la zone de
+  notification proposent de l'ajouter ou de ne plus le proposer (désactivable).
+- Liste des jeux avec recherche, tri par nom ou ordre personnalisé, et modification de plusieurs jeux à la fois.
+- **Raccourcis clavier globaux** facultatifs : pause, niveau + ou − 5 %.
+- **Export, import et sauvegardes** : un seul fichier pour changer de PC ; les 10 dernières versions des
+  réglages sont gardées dans le dossier `backups`, à côté de `settings.json`.
 - Mode **« plein écran = jeu »** : toute application en plein écran reçoit le niveau Jeu, sauf les
   exclusions (navigateurs et lecteurs vidéo par défaut, à compléter depuis la liste des fenêtres ouvertes). Depuis l'écran principal, un clic l'ajoute
   à la liste ou l'exclut.
@@ -25,9 +34,11 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
 - **Auto-correction** : toutes les 3 s, le niveau réel du pilote est relu et réappliqué si un jeu
   (plein écran exclusif), un changement de résolution ou le Panneau NVIDIA l'a modifié.
 - Niveaux automatiquement bornés à la plage réelle du pilote (0–100 % en DVC étendu, 50–100 % en DVC classique).
-- **Aperçu** pendant 12 s du niveau Jeu par défaut ou de celui d'un jeu précis, pause,
+- **Aperçu** pendant 12 s du niveau Jeu par défaut ou de celui d'un jeu précis, pause (une heure,
+  jusqu'au redémarrage ou sans limite),
   thème clair / sombre / auto.
-- Zone de notification avec infobulle d'état en direct (jeu détecté, niveau appliqué), lancement
+- Zone de notification : icône selon l'état (en jeu, en pause, sans pilote), infobulle en direct, niveaux
+  et pause dans le menu. Fenêtre rouverte à la même place. Lancement
   avec Windows, restauration du niveau Bureau à la fermeture, y compris à la déconnexion ou à l'arrêt
   de Windows et avant l'installation d'une mise à jour.
 - **Journal et diagnostic** : `skiu-vibrance.log` (jeux détectés, erreurs du pilote, rechargements),
@@ -37,7 +48,7 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
   « Plus tard » la repropose au prochain démarrage. Si l'application est réduite dans la zone de
   notification, l'annonce attend la fin du jeu. Les mises à jour sont signées : une version non signée
   par la clé du projet est refusée.
-- Réglages protégés : un fichier corrompu est conservé en `settings.json.bak` au lieu d'être écrasé
+- Réglages protégés : un fichier corrompu est conservé en `settings.json.bak` au lieu d'être écrasé.
   Une écriture impossible (fichier verrouillé, disque plein) est signalée et retentée automatiquement.
 - Dialogue direct avec le pilote NVIDIA (NVAPI) : **aucune DLL tierce**, pas de dépendance 32 bits.
   `nvapi64.dll` n'est chargée que depuis `System32`.

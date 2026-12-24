@@ -1,9 +1,30 @@
 use crate::model::Settings;
+use serde::Serialize;
+use serde_json::Value;
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// Nombre de sauvegardes conservees ; au-dela, les plus anciennes sont supprimees.
+const BACKUPS_KEPT: usize = 10;
+/// Ecart minimal entre deux sauvegardes automatiques : une serie de petites
+/// modifications ne doit pas chasser les versions plus anciennes.
+pub const BACKUP_EVERY: Duration = Duration::from_secs(10 * 60);
+/// Signature des fichiers exportes.
+const EXPORT_APP: &str = "skiu-vibrance";
+
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+fn parse(bytes: &[u8]) -> Option<Settings> {
+    let mut s: Settings = serde_json::from_slice(without_bom(bytes)).ok()?;
+    s.sanitize();
+    Some(s)
+}
 
 /// Lit les reglages ; `None` si le fichier n'existe pas ou est illisible.
 ///
@@ -13,13 +34,9 @@ use std::{
 pub fn load_settings(path: &Path) -> Option<Settings> {
     // Lecture en octets : un fichier non UTF-8 est lui aussi « invalide », pas « absent ».
     let bytes = fs::read(path).ok()?;
-    let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    match serde_json::from_slice::<Settings>(body) {
-        Ok(mut s) => {
-            s.sanitize();
-            Some(s)
-        }
-        Err(_) => {
+    match parse(&bytes) {
+        Some(s) => Some(s),
+        None => {
             let _ = fs::rename(path, path.with_extension("json.bak"));
             None
         }
@@ -30,11 +47,15 @@ pub fn load_settings(path: &Path) -> Option<Settings> {
 /// Sans `sync_all`, une coupure de courant juste apres le renommage peut laisser un
 /// fichier vide, que `load_settings` traiterait comme corrompu.
 pub fn save_settings(path: &Path, settings: &Settings) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
+    write_atomic(path, &json)
+}
+
+fn write_atomic(path: &Path, json: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     let written = fs::File::create(&tmp).and_then(|mut f| {
         f.write_all(json.as_bytes())?;
         f.sync_all()
@@ -46,9 +67,214 @@ pub fn save_settings(path: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// Ecrit les reglages dans un fichier a partager ou a garder. Les chemins situes dans le
+/// dossier personnel `home` sont retires (ils contiennent le nom de l'utilisateur) : ils
+/// ne servent qu'aux icones et seront retrouves au prochain lancement de chaque jeu.
+pub fn export_settings(
+    path: &Path,
+    settings: &Settings,
+    version: &str,
+    home: Option<&str>,
+) -> io::Result<()> {
+    let mut s = settings.clone();
+    s.paused = false;
+    s.sanitize();
+    if let Some(home) = home.map(str::to_lowercase).filter(|h| !h.is_empty()) {
+        for g in &mut s.games {
+            if g.path
+                .as_ref()
+                .is_some_and(|p| p.to_lowercase().starts_with(&home))
+            {
+                g.path = None;
+            }
+        }
+    }
+    let file = serde_json::json!({ "app": EXPORT_APP, "version": version, "settings": s });
+    let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+    write_atomic(path, &json)
+}
+
+/// Reglages d'un fichier exporte, ou d'une copie de `settings.json`. `None` si ce n'est
+/// ni l'un ni l'autre : tous les champs etant facultatifs, n'importe quel objet JSON
+/// passerait sinon pour des reglages par defaut.
+pub fn parse_import(bytes: &[u8]) -> Option<Settings> {
+    let value: Value = serde_json::from_slice(without_bom(bytes)).ok()?;
+    let body = if value.get("app").and_then(Value::as_str) == Some(EXPORT_APP) {
+        value.get("settings")?.clone()
+    } else {
+        value
+    };
+    if !body.get("games")?.is_array() || !body.get("desktop")?.is_i64() {
+        return None;
+    }
+    let mut s: Settings = serde_json::from_value(body).ok()?;
+    s.sanitize();
+    Some(s)
+}
+
+/// Sauvegarde proposee dans l'interface.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    /// Date de la sauvegarde, en ms depuis 1970 : sert aussi d'identifiant.
+    pub saved_at: u64,
+    pub games: usize,
+    pub desktop: i32,
+    pub game_default: i32,
+}
+
+fn backup_file(path: &Path, saved_at: u64) -> PathBuf {
+    path.with_file_name("backups")
+        .join(format!("settings-{saved_at}.json"))
+}
+
+/// Dates des sauvegardes presentes, de la plus recente a la plus ancienne.
+fn backup_dates(path: &Path) -> Vec<u64> {
+    let mut dates: Vec<u64> = fs::read_dir(path.with_file_name("backups"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            name.strip_prefix("settings-")?
+                .strip_suffix(".json")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    dates.sort_unstable_by(|a, b| b.cmp(a));
+    dates
+}
+
+/// Garde une copie du fichier de reglages actuel avant qu'il soit remplace, sauf s'il est
+/// identique a la derniere sauvegarde ou si elle date de moins de `every`.
+/// `clock` : heure actuelle, en ms depuis 1970.
+pub fn backup(path: &Path, clock: u64, every: Duration) -> io::Result<()> {
+    let Ok(current) = fs::read(path) else {
+        return Ok(()); // Premier enregistrement : rien a garder.
+    };
+    let dates = backup_dates(path);
+    if let Some(&last) = dates.first() {
+        // Horloge reculee depuis : la sauvegarde « du futur » ne bloque pas les suivantes.
+        let recent = last <= clock && u128::from(clock - last) < every.as_millis();
+        if recent || fs::read(backup_file(path, last)).is_ok_and(|b| b == current) {
+            return Ok(());
+        }
+    }
+    let file = backup_file(path, clock);
+    fs::create_dir_all(file.parent().unwrap_or(path))?;
+    fs::write(&file, current)?;
+    for old in backup_dates(path).into_iter().skip(BACKUPS_KEPT) {
+        let _ = fs::remove_file(backup_file(path, old));
+    }
+    Ok(())
+}
+
+/// Sauvegardes lisibles, de la plus recente a la plus ancienne.
+pub fn list_backups(path: &Path) -> Vec<BackupInfo> {
+    backup_dates(path)
+        .into_iter()
+        .filter_map(|saved_at| {
+            let s = read_backup(path, saved_at)?;
+            Some(BackupInfo {
+                saved_at,
+                games: s.games.len(),
+                desktop: s.desktop,
+                game_default: s.game_default,
+            })
+        })
+        .collect()
+}
+
+pub fn read_backup(path: &Path, saved_at: u64) -> Option<Settings> {
+    parse(&fs::read(backup_file(path, saved_at)).ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backups_are_spaced_deduplicated_and_limited() {
+        let dir = temp_dir("backups");
+        let file = dir.join("settings.json");
+        let every = BACKUP_EVERY.as_millis() as u64;
+        backup(&file, 1, BACKUP_EVERY).unwrap();
+        assert!(list_backups(&file).is_empty(), "rien a garder");
+
+        let save = |desktop: i32| {
+            let s = Settings {
+                desktop,
+                ..Settings::default()
+            };
+            save_settings(&file, &s).unwrap();
+        };
+        save(60);
+        backup(&file, every, BACKUP_EVERY).unwrap();
+        save(61);
+        backup(&file, every + 1, BACKUP_EVERY).unwrap();
+        assert_eq!(list_backups(&file).len(), 1, "trop rapprochee");
+        backup(&file, every + 1, Duration::ZERO).unwrap();
+        backup(&file, every * 5, BACKUP_EVERY).unwrap();
+        assert_eq!(list_backups(&file).len(), 2, "contenu identique ignore");
+        assert_eq!(read_backup(&file, every).unwrap().desktop, 60);
+        assert_eq!(read_backup(&file, 42), None);
+
+        for i in 0..15 {
+            save(i);
+            backup(&file, every * (10 + i as u64), BACKUP_EVERY).unwrap();
+        }
+        let list = list_backups(&file);
+        assert_eq!(list.len(), BACKUPS_KEPT);
+        assert_eq!(list[0].desktop, 14, "la plus recente d'abord");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_then_import_and_reject_other_files() {
+        let dir = temp_dir("export");
+        let file = dir.join("export.json");
+        let game = |exe: &str, path: &str| Game {
+            id: exe.into(),
+            name: exe.into(),
+            exe: exe.into(),
+            path: Some(path.into()),
+            ..Game::default()
+        };
+        let s = Settings {
+            desktop: 61,
+            paused: true,
+            games: vec![
+                game("a.exe", r"C:\Users\Moi\a.exe"),
+                game("b.exe", r"D:\b.exe"),
+            ],
+            ..Settings::default()
+        };
+        export_settings(&file, &s, "0.9.0", Some(r"c:\users\moi")).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("Moi"));
+        let back = parse_import(&bytes).unwrap();
+        assert_eq!(
+            (back.desktop, back.games.len(), back.paused),
+            (61, 2, false)
+        );
+        assert_eq!(back.games[1].path.as_deref(), Some(r"D:\b.exe"));
+
+        // Une copie de settings.json convient aussi.
+        assert!(parse_import(&serde_json::to_vec(&s).unwrap()).is_some());
+        for bad in [
+            "",
+            "{}",
+            "[]",
+            r#"{"name":"x","version":"1"}"#,
+            r#"{"app":"skiu-vibrance"}"#,
+            r#"{"desktop":50,"games":[{"exe":1}]}"#,
+        ] {
+            assert_eq!(parse_import(bad.as_bytes()), None, "{bad}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
     use crate::model::{Game, Theme};
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

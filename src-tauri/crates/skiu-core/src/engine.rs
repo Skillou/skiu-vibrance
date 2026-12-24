@@ -5,7 +5,8 @@ use std::{
 
 use crate::{
     model::{
-        DisplayId, Fg, Game, GpuInfo, Runtime, Scope, Settings, WindowInfo, NEVER_FULLSCREEN_GAMES,
+        DisplayId, Fg, Game, GpuInfo, RuleTest, Runtime, Scope, Settings, WindowInfo,
+        NEVER_FULLSCREEN_GAMES,
     },
     traits::{Dvc, Sys},
 };
@@ -29,10 +30,10 @@ pub const RELOAD_AFTER: Duration = Duration::from_secs(10);
 pub const RELOAD_FIRST: Duration = Duration::from_secs(5);
 /// Delai maximal entre deux rechargements.
 pub const RELOAD_MAX: Duration = Duration::from_secs(120);
-/// Duree d'une transition progressive d'un niveau a l'autre.
-pub const FADE_TIME: Duration = Duration::from_millis(500);
 /// Intervalle entre deux paliers d'une transition progressive.
 pub const FADE_STEP: Duration = Duration::from_millis(30);
+/// Temps passe en plein ecran avant de proposer d'ajouter une application inconnue.
+pub const SUGGEST_AFTER: Duration = Duration::from_secs(5);
 /// Attente minimale entre deux cycles (evite de tourner a vide pres d'une echeance).
 const MIN_WAIT: Duration = Duration::from_millis(5);
 
@@ -42,11 +43,13 @@ struct Fade {
     from: i32,
     to: i32,
     start: Instant,
+    /// Duree choisie au depart de la transition.
+    time: Duration,
 }
 
 impl Fade {
     fn at(&self, now: Instant) -> i32 {
-        let t = (now.duration_since(self.start).as_secs_f64() / FADE_TIME.as_secs_f64()).min(1.0);
+        let t = (now.duration_since(self.start).as_secs_f64() / self.time.as_secs_f64()).min(1.0);
         self.from + ((self.to - self.from) as f64 * t).round() as i32
     }
 }
@@ -118,6 +121,12 @@ pub struct Engine {
     adopt_pending: bool,
     /// Mise a jour en cours d'installation : niveau bureau partout, sans bascule.
     suspended: bool,
+    /// Derniere application inconnue vue en plein ecran.
+    unknown: Option<WindowInfo>,
+    /// Depuis quand elle est au premier plan sans interruption.
+    unknown_since: Option<Instant>,
+    /// Programmes deja proposes depuis le demarrage.
+    suggested: Vec<String>,
 }
 
 /// Jeu detecte au premier plan (ou apercu), avec le niveau a appliquer.
@@ -131,7 +140,7 @@ struct GameHit {
 }
 
 /// Nom lisible d'une application en plein ecran : son titre s'il est court, sinon son fichier.
-fn app_name(w: &WindowInfo) -> String {
+pub fn app_name(w: &WindowInfo) -> String {
     let t = w.title.trim();
     if !t.is_empty() && t.chars().count() <= 40 {
         return t.to_string();
@@ -171,8 +180,14 @@ impl Engine {
             reload_delay: RELOAD_FIRST,
             adopt_pending: false,
             suspended: false,
+            unknown: None,
+            unknown_since: None,
+            suggested: Vec::new(),
         };
         let before = me.settings.clone();
+        if me.settings.pause_until_restart {
+            me.settings.paused = false;
+        }
         me.normalize();
         if me.settings != before {
             // Reglages corriges (bornes, doublons) : on les reecrit au prochain cycle.
@@ -205,8 +220,20 @@ impl Engine {
         self.runtime.active_game_id.is_some() || self.sys.foreground().is_some_and(|f| f.fullscreen)
     }
 
+    /// Programmes ouverts, une seule fenetre par programme.
     pub fn list_windows(&mut self) -> Vec<WindowInfo> {
-        self.sys.windows()
+        let mut out: Vec<WindowInfo> = Vec::new();
+        for w in self.sys.windows() {
+            if !out.iter().any(|o| o.exe.eq_ignore_ascii_case(&w.exe)) {
+                out.push(w);
+            }
+        }
+        out
+    }
+
+    /// Teste une regle de detection sur toutes les fenetres ouvertes.
+    pub fn test_rule(&mut self, rule: &Game) -> RuleTest {
+        rule.test_rule(&self.sys.windows())
     }
 
     /// Premier lancement : reprend le niveau actuel du pilote comme niveau « bureau »
@@ -248,13 +275,148 @@ impl Engine {
     ) -> Runtime {
         if seen < self.rev {
             settings.paused = self.settings.paused;
+            settings.pause_until = self.settings.pause_until;
+            settings.pause_until_restart = self.settings.pause_until_restart;
         }
         self.update_settings(settings, now)
     }
 
-    /// Pause / reprise depuis la zone de notification.
-    pub fn toggle_pause(&mut self, now: Instant) -> Runtime {
-        self.settings.paused = !self.settings.paused;
+    /// Pause ou reprise depuis la zone de notification. `until` : heure de fin (ms depuis
+    /// 1970) ; `until_restart` : jusqu'au prochain demarrage de l'application.
+    pub fn set_pause(
+        &mut self,
+        on: bool,
+        until: Option<u64>,
+        until_restart: bool,
+        now: Instant,
+    ) -> Runtime {
+        self.settings.paused = on;
+        self.settings.pause_until = until;
+        self.settings.pause_until_restart = until_restart;
+        self.normalize();
+        self.mark_engine_change(now);
+        self.step(now);
+        self.runtime.clone()
+    }
+
+    /// Change le niveau en cours de `delta` % : celui du jeu actif, le niveau « en jeu »
+    /// pour une application en plein ecran, sinon le niveau bureau.
+    pub fn nudge_level(&mut self, delta: i32, now: Instant) -> Runtime {
+        let id = self.runtime.active_game_id.clone();
+        let default = self.settings.game_default;
+        if let Some(g) = self
+            .settings
+            .games
+            .iter_mut()
+            .find(|g| Some(&g.id) == id.as_ref())
+        {
+            g.percent = Some(g.percent.unwrap_or(default) + delta);
+        } else if self.runtime.fullscreen_app.is_some() {
+            self.settings.game_default += delta;
+        } else {
+            self.settings.desktop += delta;
+        }
+        self.engine_edit(now)
+    }
+
+    pub fn set_desktop(&mut self, percent: i32, now: Instant) -> Runtime {
+        self.settings.desktop = percent;
+        self.engine_edit(now)
+    }
+
+    pub fn set_game_default(&mut self, percent: i32, now: Instant) -> Runtime {
+        self.settings.game_default = percent;
+        self.engine_edit(now)
+    }
+
+    /// Ajoute un programme a la liste des jeux, sauf s'il y est deja.
+    pub fn add_game(&mut self, w: &WindowInfo, now: Instant) -> Runtime {
+        if !self.settings.games.iter().any(|g| g.matches(&Fg::from(w))) {
+            self.settings.games.push(Game {
+                name: app_name(w),
+                exe: w.exe.clone(),
+                path: w.path.clone(),
+                ..Game::default()
+            });
+        }
+        self.engine_edit(now)
+    }
+
+    /// Ne plus jamais traiter ce programme comme un jeu, ni proposer de l'ajouter.
+    pub fn exclude(&mut self, exe: &str, now: Instant) -> Runtime {
+        self.settings.fullscreen_exclusions.push(exe.to_string());
+        self.engine_edit(now)
+    }
+
+    fn engine_edit(&mut self, now: Instant) -> Runtime {
+        self.normalize();
+        self.mark_engine_change(now);
+        self.step(now);
+        self.runtime.clone()
+    }
+
+    fn is_unknown(&self, w: &WindowInfo) -> bool {
+        !self.fullscreen_excluded(&w.exe)
+            && !self.settings.games.iter().any(|g| g.matches(&Fg::from(w)))
+    }
+
+    /// Retient l'application inconnue affichee en plein ecran.
+    fn track_unknown(&mut self, fg: Option<&Fg>, now: Instant) {
+        let seen = fg
+            .filter(|f| f.fullscreen)
+            .map(|f| WindowInfo {
+                exe: f.exe.clone(),
+                title: f.title.clone(),
+                path: f.path.clone(),
+            })
+            .filter(|w| self.is_unknown(w));
+        let Some(w) = seen else {
+            self.unknown_since = None;
+            return;
+        };
+        // Un titre qui change en cours de partie n'est pas une nouvelle application.
+        if self.unknown.as_ref().is_none_or(|u| u.exe != w.exe) {
+            self.unknown = Some(w);
+            self.unknown_since = None;
+        }
+        self.unknown_since.get_or_insert(now);
+    }
+
+    /// Application inconnue a proposer maintenant : une seule fois par programme, et
+    /// jamais quand le mode « plein ecran = jeu » lui donne deja le niveau « en jeu ».
+    pub fn take_suggestion(&mut self, now: Instant) -> Option<WindowInfo> {
+        if !self.settings.suggest_games || self.settings.fullscreen_auto {
+            return None;
+        }
+        let since = self.unknown_since?;
+        let w = self.unknown.as_ref()?;
+        if now.duration_since(since) < SUGGEST_AFTER || self.suggested.contains(&w.exe) {
+            return None;
+        }
+        self.suggested.push(w.exe.clone());
+        Some(w.clone())
+    }
+
+    /// Leve une pause arrivee a son terme (`clock` : ms depuis 1970). Renvoie vrai si c'est
+    /// le cas ; le cycle suivant reprend la bascule.
+    pub fn expire_pause(&mut self, clock: u64, now: Instant) -> bool {
+        let over = self.settings.paused && self.settings.pause_until.is_some_and(|t| clock >= t);
+        if over {
+            self.settings.paused = false;
+            self.normalize();
+            self.mark_engine_change(now);
+        }
+        over
+    }
+
+    /// Remplace tous les reglages (import ou sauvegarde restauree). La pause en cours est
+    /// gardee : elle depend du moment, pas de la configuration.
+    pub fn replace_settings(&mut self, mut settings: Settings, now: Instant) -> Runtime {
+        settings.paused = self.settings.paused;
+        settings.pause_until = self.settings.pause_until;
+        settings.pause_until_restart = self.settings.pause_until_restart;
+        self.settings = settings;
+        self.normalize();
         self.mark_engine_change(now);
         self.step(now);
         self.runtime.clone()
@@ -555,9 +717,11 @@ impl Engine {
         }
         if self.settings.paused || self.suspended {
             self.held = None;
+            self.unknown_since = None;
             return None;
         }
         let fg = self.sys.foreground();
+        self.track_unknown(fg.as_ref(), now);
         if let Some(fg) = fg {
             if let Some(source) = self.detect(&fg, now) {
                 let held = Held {
@@ -606,6 +770,7 @@ impl Engine {
                         from: cur,
                         to: target,
                         start: now,
+                        time: Duration::from_millis(self.settings.fade_ms.into()),
                     },
                 );
                 cur
@@ -678,6 +843,12 @@ impl Engine {
                 .or_else(|| self.applied.get(&d).copied())
         });
 
+        // Ajoutee ou exclue depuis : plus rien a proposer.
+        if self.unknown.as_ref().is_some_and(|w| !self.is_unknown(w)) {
+            self.unknown = None;
+            self.unknown_since = None;
+        }
+
         let game = hit.as_ref().and_then(|h| h.game.as_ref());
         let fullscreen = hit.as_ref().and_then(|h| h.fullscreen.clone());
         self.runtime = Runtime {
@@ -688,6 +859,7 @@ impl Engine {
             previewing: self.preview_until.is_some(),
             preview_game_id: self.preview_until.and(self.preview_game.clone()),
             fullscreen_app: fullscreen,
+            unknown_app: self.unknown.clone(),
             leaving: hit.as_ref().is_some_and(|h| h.leaving),
             applied_percent,
             error: self.last_error.clone(),
@@ -698,6 +870,9 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Duree de transition par defaut.
+    const FADE_TIME: Duration = Duration::from_millis(500);
     use crate::model::{WindowInfo, ANY_EXE};
     use std::sync::{Arc, Mutex};
 
@@ -1181,7 +1356,7 @@ mod tests {
         let t = Instant::now();
         let seen = e.rev();
         let ui_copy = e.settings().clone();
-        e.toggle_pause(t);
+        e.set_pause(true, None, false, t);
         assert!(e.take_engine_changes(), "l'interface doit etre prevenue");
         // Envoi de l'interface parti avant qu'elle ne recoive la pause.
         e.update_settings_seen(ui_copy, seen, t);
@@ -1354,7 +1529,7 @@ mod tests {
         e.tick(t + Duration::from_millis(10));
         assert_eq!(take(&log), vec![(1, 90), (2, 90)]);
         set_fg(&log, None);
-        e.toggle_pause(t + Duration::from_millis(20));
+        e.set_pause(true, None, false, t + Duration::from_millis(20));
         assert_eq!(take(&log), vec![(1, 50), (2, 50)], "la pause n'attend pas");
     }
 
@@ -1410,6 +1585,165 @@ mod tests {
         e.tick(t + FADE_TIME * 3);
         e.tick(t + FADE_TIME * 4);
         assert_eq!(take(&log), vec![(1, 100), (2, 100)]);
+    }
+
+    #[test]
+    fn fade_uses_the_chosen_duration_both_ways() {
+        let (e, log) = setup(vec![game("a.exe", Some(100))]);
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut e = with(
+            e,
+            |s| {
+                s.fade = true;
+                s.fade_ms = 2000;
+                s.exit_delay_ms = 0;
+            },
+            t,
+        );
+        e.tick(t);
+        take(&log);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t);
+        e.tick(ms(1000));
+        assert_eq!(take(&log), vec![(1, 75), (2, 75)]);
+        e.tick(ms(2000));
+        assert_eq!(take(&log), vec![(1, 100), (2, 100)]);
+        set_fg(&log, None);
+        e.tick(ms(3000));
+        e.tick(ms(4000));
+        assert_eq!(take(&log), vec![(1, 75), (2, 75)]);
+        e.tick(ms(5000));
+        assert_eq!(take(&log), vec![(1, 50), (2, 50)]);
+    }
+
+    fn full(exe: &str) -> Option<Fg> {
+        fg(exe, "x").map(|f| Fg {
+            fullscreen: true,
+            ..f
+        })
+    }
+
+    #[test]
+    fn unknown_fullscreen_app_is_suggested_once() {
+        let (mut e, log) = setup(vec![game("known.exe", None)]);
+        let t = Instant::now();
+        let at = |n: u64| t + Duration::from_secs(n);
+        for exe in ["known.exe", "chrome.exe", "explorer.exe"] {
+            set_fg(&log, full(exe));
+            e.tick(t);
+            e.tick(at(9));
+            assert_eq!(e.take_suggestion(at(9)), None, "{exe}");
+            assert_eq!(e.runtime().unknown_app, None, "{exe}");
+        }
+        set_fg(&log, full("new.exe"));
+        e.tick(at(10));
+        assert_eq!(e.take_suggestion(at(11)), None, "trop tot");
+        e.tick(at(15));
+        assert_eq!(e.take_suggestion(at(15)).unwrap().exe, "new.exe");
+        assert_eq!(e.take_suggestion(at(30)), None, "une seule fois");
+
+        // Revenu au bureau, l'ajout reste propose dans l'interface.
+        set_fg(&log, None);
+        let (rt, _) = e.tick(at(31));
+        let app = rt.unknown_app.unwrap();
+        let rt = e.add_game(&app, at(31));
+        assert_eq!(rt.unknown_app, None);
+        assert_eq!(e.settings().games[1].name, "new");
+        e.add_game(&app, at(31));
+        assert_eq!(e.settings().games.len(), 2, "pas de doublon");
+    }
+
+    #[test]
+    fn excluded_or_disabled_suggestions_are_silent() {
+        let (e, log) = setup(vec![]);
+        let t = Instant::now();
+        let later = t + SUGGEST_AFTER;
+        let mut e = with(e, |s| s.suggest_games = false, t);
+        set_fg(&log, full("new.exe"));
+        e.tick(t);
+        e.tick(later);
+        assert_eq!(e.take_suggestion(later), None);
+        let mut e = with(e, |s| s.suggest_games = true, later);
+        assert_eq!(e.exclude("NEW.exe", later).unknown_app, None);
+        e.tick(later + SUGGEST_AFTER);
+        assert_eq!(e.take_suggestion(later + SUGGEST_AFTER), None);
+    }
+
+    #[test]
+    fn nudge_changes_the_level_in_use() {
+        let (mut e, log) = setup(vec![game("a.exe", None)]);
+        let t = Instant::now();
+        e.tick(t);
+        e.nudge_level(5, t);
+        assert_eq!(e.settings().desktop, 55);
+        set_fg(&log, fg("a.exe", "x"));
+        e.tick(t);
+        let level = e.settings().game_default;
+        assert_eq!(e.nudge_level(-5, t).applied_percent, Some(level - 5));
+        assert_eq!(e.settings().games[0].percent, Some(level - 5));
+        for _ in 0..50 {
+            e.nudge_level(5, t);
+        }
+        assert_eq!(e.settings().games[0].percent, Some(100), "borne");
+        assert_eq!(
+            (e.settings().desktop, e.settings().game_default),
+            (55, level)
+        );
+    }
+
+    #[test]
+    fn timed_pause_ends_by_itself() {
+        let (mut e, _) = setup(vec![]);
+        let t = Instant::now();
+        e.set_pause(true, Some(1_000), false, t);
+        e.take_engine_changes();
+        assert!(!e.expire_pause(999, t));
+        assert!(e.settings().paused);
+        assert!(e.expire_pause(1_000, t));
+        assert!(!e.settings().paused);
+        assert_eq!(e.settings().pause_until, None);
+        assert!(e.take_engine_changes(), "l'interface est prevenue");
+        // Sans heure de fin, la pause dure.
+        e.set_pause(true, None, false, t);
+        assert!(!e.expire_pause(u64::MAX, t));
+    }
+
+    #[test]
+    fn pause_until_restart_ends_with_a_new_engine() {
+        let restarted = |until_restart: bool| {
+            let (mut e, log) = setup(vec![]);
+            e.set_pause(true, None, until_restart, Instant::now());
+            Engine::new(
+                e.settings().clone(),
+                Box::new(FakeDvc(log.clone())),
+                Box::new(FakeSys(log)),
+            )
+            .settings()
+            .paused
+        };
+        assert!(!restarted(true));
+        assert!(restarted(false));
+    }
+
+    #[test]
+    fn replaced_settings_keep_the_current_pause_and_reach_the_ui() {
+        let (mut e, _) = setup(vec![game("a.exe", None)]);
+        let t = Instant::now();
+        e.set_pause(true, None, false, t);
+        e.take_engine_changes();
+        let rev = e.rev();
+        e.replace_settings(
+            Settings {
+                desktop: 64,
+                ..Settings::default()
+            },
+            t,
+        );
+        assert_eq!(e.settings().desktop, 64);
+        assert!(e.settings().games.is_empty() && e.settings().paused);
+        assert!(e.take_engine_changes() && e.rev() > rev);
+        assert!(e.flush().is_some(), "a enregistrer");
     }
 
     #[test]
