@@ -24,7 +24,7 @@ pub fn dir() -> Option<&'static Path> {
     FILE.get().and_then(|f| f.parent())
 }
 
-/// Ajoute une ligne horodatee (UTC). Une erreur d'ecriture est ignoree : le journal
+/// Ajoute une ligne horodatee (heure de Windows). Une erreur d'ecriture est ignoree : le journal
 /// ne doit jamais gener le fonctionnement de l'application.
 pub fn write(msg: impl AsRef<str>) {
     let Some(path) = FILE.get() else { return };
@@ -58,11 +58,24 @@ fn timestamp() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format_utc(secs)
+    format_local(secs, skiu_win::utc_offset_minutes())
 }
 
-/// `AAAA-MM-JJ HH:MM:SS` en UTC (algorithme des dates civiles de H. Hinnant).
-fn format_utc(secs: u64) -> String {
+/// `AAAA-MM-JJ HH:MM:SS +HH:MM` : heure locale et son decalage avec l'heure UTC.
+fn format_local(utc_secs: u64, offset_min: i32) -> String {
+    let local = utc_secs.saturating_add_signed(i64::from(offset_min) * 60);
+    let sign = if offset_min < 0 { '-' } else { '+' };
+    let abs = offset_min.unsigned_abs();
+    format!(
+        "{} {sign}{:02}:{:02}",
+        format_date(local),
+        abs / 60,
+        abs % 60
+    )
+}
+
+/// `AAAA-MM-JJ HH:MM:SS` (algorithme des dates civiles de H. Hinnant).
+fn format_date(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let z = days + 719_468;
@@ -84,12 +97,21 @@ fn format_utc(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_utc;
+    use super::{format_date, format_local};
 
     #[test]
-    fn formats_utc_dates() {
-        assert_eq!(format_utc(0), "1970-01-01 00:00:00");
-        assert_eq!(format_utc(951_782_400), "2000-02-29 00:00:00");
-        assert_eq!(format_utc(1_795_176_245), "2026-11-20 12:04:05");
+    fn formats_dates() {
+        assert_eq!(format_date(0), "1970-01-01 00:00:00");
+        assert_eq!(format_date(951_782_400), "2000-02-29 00:00:00");
+        assert_eq!(format_date(1_795_176_245), "2026-11-20 12:04:05");
+    }
+
+    #[test]
+    fn shows_local_time_with_its_offset() {
+        // 20 novembre 2026, 23:30 UTC : deja le 21 a Paris, encore l'apres-midi a Terre-Neuve.
+        let secs = 1_795_217_400;
+        assert_eq!(format_date(secs), "2026-11-20 23:30:00");
+        assert_eq!(format_local(secs, 60), "2026-11-21 00:30:00 +01:00");
+        assert_eq!(format_local(secs, -210), "2026-11-20 20:00:00 -03:30");
     }
 }

@@ -1,8 +1,10 @@
-import { CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, Plus, RefreshCw, Sun, SunMoon, TriangleAlert, Tv, X } from "lucide-react";
-import { useState } from "react";
+import { AppWindow, CheckCircle2, ClipboardCopy, Cpu, Download, FolderOpen, Layers, Loader2, Monitor, Moon, Plus, RefreshCw, RotateCcw, Sun, SunMoon, TriangleAlert, Tv, X } from "lucide-react";
+import { useCallback, useState } from "react";
 import { api } from "../api";
+import { ReleaseNotes } from "../components/ReleaseNotes";
 import { Segmented } from "../components/Segmented";
 import { Switch } from "../components/Switch";
+import { WindowPicker } from "../components/WindowPicker";
 import type { AppState, Patch, Settings, Toast } from "../types";
 import type { Updater } from "../updater";
 
@@ -83,12 +85,7 @@ function UpdateSection({ version, settings, patch, updater }: { version: string;
           <i style={{ width: `${pct ?? 100}%` }} className={pct == null ? "indeterminate" : ""} />
         </div>
       )}
-      {u.status === "available" && u.notes && (
-        <div className="release-notes">
-          <span className="eyebrow">Nouveautés {u.version}</span>
-          <p>{u.notes}</p>
-        </div>
-      )}
+      {u.status === "available" && u.notes && <ReleaseNotes title={`Nouveautés ${u.version}`} notes={u.notes} />}
       <Row title="Vérifier automatiquement" desc="Au démarrage puis toutes les 6 heures. Rien n'est installé sans ton accord.">
         <Switch on={settings.autoUpdate} onChange={(autoUpdate) => patch({ autoUpdate })} label="Vérifier automatiquement les mises à jour" />
       </Row>
@@ -104,14 +101,38 @@ const DELAYS = [
   { value: "5000", label: "5 s" },
 ];
 
-function DetectionSection({ settings, patch }: { settings: Settings; patch: Patch }) {
+function DetectionSection({ settings, patch, defaults, toast }: { settings: Settings; patch: Patch; defaults: string[]; toast: Toast }) {
+  const [picking, setPicking] = useState(false);
+  const closePicker = useCallback(() => setPicking(false), []);
   const [draft, setDraft] = useState("");
+  const exclusions = settings.fullscreenExclusions;
+  const exclude = (exe: string) =>
+    patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.includes(exe) ? s.fullscreenExclusions : [...s.fullscreenExclusions, exe] }));
   const addExclusion = () => {
     let exe = draft.trim().toLowerCase();
     if (!exe) return;
     if (!exe.endsWith(".exe")) exe += ".exe";
-    patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.includes(exe) ? s.fullscreenExclusions : [...s.fullscreenExclusions, exe] }));
+    exclude(exe);
     setDraft("");
+  };
+  const removeExclusion = (exe: string) => {
+    const index = exclusions.indexOf(exe);
+    patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.filter((x) => x !== exe) }));
+    toast(`${exe} retiré des exclusions`, {
+      label: "Annuler",
+      // L'exclusion reprend sa place, sauf si elle a été rajoutée entre-temps.
+      run: () =>
+        patch((s) => {
+          if (s.fullscreenExclusions.includes(exe)) return {};
+          const list = [...s.fullscreenExclusions];
+          list.splice(Math.min(Math.max(index, 0), list.length), 0, exe);
+          return { fullscreenExclusions: list };
+        }),
+    });
+  };
+  const restoreDefaults = () => {
+    patch((s) => ({ fullscreenExclusions: [...defaults, ...s.fullscreenExclusions.filter((x) => !defaults.includes(x))] }));
+    toast("Exclusions d'origine rétablies");
   };
   // Délai hors des choix proposés (fichier modifié à la main) : le plus proche est affiché.
   const delay = DELAYS.reduce((a, b) => (Math.abs(+b.value - settings.exitDelayMs) < Math.abs(+a.value - settings.exitDelayMs) ? b : a)).value;
@@ -133,7 +154,7 @@ function DetectionSection({ settings, patch }: { settings: Settings; patch: Patc
             {settings.fullscreenExclusions.map((x) => (
               <span key={x} className="excl-chip">
                 {x}
-                <button onClick={() => patch((s) => ({ fullscreenExclusions: s.fullscreenExclusions.filter((y) => y !== x) }))} aria-label={`Retirer ${x} des exclusions`}>
+                <button onClick={() => removeExclusion(x)} aria-label={`Retirer ${x} des exclusions`}>
                   <X size={12} />
                 </button>
               </span>
@@ -151,7 +172,31 @@ function DetectionSection({ settings, patch }: { settings: Settings; patch: Patc
               </button>
             </span>
           </div>
+          <div className="excl-actions">
+            <button className="link" onClick={() => setPicking(true)}>
+              <AppWindow size={13} /> Choisir parmi les fenêtres ouvertes…
+            </button>
+            {defaults.some((x) => !exclusions.includes(x)) && (
+              <button className="link" onClick={restoreDefaults} title="Tes ajouts personnels sont conservés">
+                <RotateCcw size={13} /> Rétablir la liste d'origine
+              </button>
+            )}
+          </div>
         </div>
+      )}
+      {picking && (
+        <WindowPicker
+          title="Exclure un programme"
+          hint="Il ne sera jamais traité comme un jeu, même en plein écran."
+          empty="Aucune autre fenêtre ouverte. Lance le programme puis actualise."
+          hidden={new Set(exclusions)}
+          onPick={(w) => {
+            exclude(w.exe.toLowerCase());
+            setPicking(false);
+            toast(`${w.exe} ajouté aux exclusions`);
+          }}
+          onClose={closePicker}
+        />
       )}
     </section>
   );
@@ -214,7 +259,7 @@ export function SettingsPage({ state, settings, patch, autostart, setAutostart, 
         </Row>
       </section>
 
-      <DetectionSection settings={settings} patch={patch} />
+      <DetectionSection settings={settings} patch={patch} defaults={state.defaultExclusions} toast={toast} />
 
       <section className="glass group">
         <Row title="Lancer avec Windows" desc="Démarre discrètement dans la zone de notification.">

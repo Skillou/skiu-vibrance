@@ -6,6 +6,14 @@ l'application quand elle propose la mise à jour : phrases courtes, écrites pou
 
 ## [À venir]
 
+- Un jeu déplacé ou désinstallé est signalé dans la liste, et tu peux indiquer son nouvel emplacement.
+- Un bouton actualise la liste des fenêtres ouvertes pendant l'ajout d'un jeu.
+- Les programmes à exclure du mode « plein écran = jeu » se choisissent parmi les fenêtres ouvertes.
+- Retirer une exclusion peut s'annuler, et la liste d'origine se rétablit d'un clic.
+- Les nouveautés d'une mise à jour s'affichent sous forme de vraie liste.
+- Le diagnostic copié ne contient plus ton nom d'utilisateur Windows.
+- Le journal suit l'heure de Windows et distingue une mise à jour d'une fermeture de session.
+
 ## [0.8.0] - 2026-12-22
 
 Première version publiée.

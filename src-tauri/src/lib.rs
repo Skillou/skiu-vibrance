@@ -11,8 +11,10 @@ use std::{
 
 use serde::Serialize;
 use skiu_core::{
-    load_settings, save_settings, Engine, GpuInfo, Runtime, Scope, Settings, WindowInfo,
+    default_fullscreen_exclusions, load_settings, mask_home, save_settings, Engine, GpuInfo,
+    Runtime, Scope, Settings, WindowInfo,
 };
+use skiu_win::EndReason;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -103,6 +105,8 @@ struct StateDto {
     runtime: Runtime,
     autostart: bool,
     version: String,
+    /// Liste d'origine des exclusions du mode « plein ecran = jeu ».
+    default_exclusions: Vec<String>,
 }
 
 /// Reglages modifies par le moteur, avec leur revision.
@@ -235,6 +239,7 @@ fn get_state(app: AppHandle, shared: State<'_, Arc<Shared>>) -> StateDto {
         runtime: e.runtime().clone(),
         autostart,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        default_exclusions: default_fullscreen_exclusions(),
     }
 }
 
@@ -455,10 +460,15 @@ fn diagnostic(shared: State<'_, Arc<Shared>>) -> String {
     let tail = journal::tail(40);
     if !tail.is_empty() {
         out.push(String::new());
-        out.push("Journal (heures UTC) :".to_string());
+        out.push("Journal (heure locale) :".to_string());
         out.extend(tail);
     }
-    out.join("\n")
+    // Le rapport finit souvent dans une tache publique : pas de nom d'utilisateur dedans.
+    let report = out.join("\n");
+    match std::env::var("USERPROFILE") {
+        Ok(home) => mask_home(&report, &home),
+        Err(_) => report,
+    }
 }
 
 /// Ouvre le dossier des journaux dans l'Explorateur.
@@ -525,6 +535,20 @@ async fn exe_icon(path: String) -> Option<String> {
         .await
         .ok()
         .flatten()
+}
+
+/// Parmi `paths`, les fichiers qui n'existent plus. En cas de doute (acces refuse, comme
+/// dans le dossier des jeux Xbox), le fichier est considere comme present.
+#[tauri::command]
+async fn missing_files(paths: Vec<String>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter(|p| matches!(std::path::Path::new(p).try_exists(), Ok(false)))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -724,11 +748,16 @@ pub fn run() {
             app.manage(shared.clone());
             build_tray(app.handle(), &shared)?;
             {
-                // Deconnexion / arret de Windows : la fermeture normale n'a pas toujours lieu.
+                // Deconnexion, arret de Windows ou installateur : la fermeture normale
+                // n'a pas toujours lieu.
                 let app = app.handle().clone();
                 let shared = shared.clone();
-                skiu_win::on_session_end(move || {
-                    shutdown(&app, &shared, "Fin de session Windows");
+                skiu_win::on_session_end(move |reason| {
+                    let why = match reason {
+                        EndReason::Session => "Fin de session Windows",
+                        EndReason::Installer => "Fermeture demandee par un installateur",
+                    };
+                    shutdown(&app, &shared, why);
                 });
             }
             spawn_monitor(app.handle().clone(), shared);
@@ -752,6 +781,7 @@ pub fn run() {
             pick_exe,
             pick_folder,
             exe_icon,
+            missing_files,
             set_autostart,
             quit_app
         ])

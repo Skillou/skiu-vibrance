@@ -28,7 +28,7 @@ const demo = {
         { id: "1", name: "Counter-Strike 2", exe: "cs2.exe", percent: 100, enabled: true },
         { id: "2", name: "VALORANT", exe: "VALORANT-Win64-Shipping.exe", percent: 90, enabled: true },
         { id: "3", name: "Apex Legends", exe: "r5apex.exe", percent: null, enabled: true },
-        { id: "4", name: "Cyberpunk 2077", exe: "Cyberpunk2077.exe", percent: 70, enabled: false },
+        { id: "4", name: "Cyberpunk 2077", exe: "Cyberpunk2077.exe", path: String.raw`D:\Jeux\Cyberpunk 2077\Cyberpunk2077.exe`, percent: 70, enabled: false },
         { id: "5", name: "Minecraft", exe: "javaw.exe", title: "Minecraft", percent: 85, enabled: true },
         { id: "6", name: "Steam", exe: "*", folder: String.raw`D:\Steam\steamapps\common`, percent: null, enabled: true },
       ],
@@ -47,6 +47,7 @@ const demo = {
     rev: 0,
     autostart: false,
     version: pkg.version,
+    defaultExclusions: ["chrome.exe", "msedge.exe", "firefox.exe", "vlc.exe"],
   } as AppState,
 };
 
@@ -132,6 +133,11 @@ export const api = {
       iconCache.set(key, p);
     }
     return p;
+  },
+  /** Parmi `paths`, les fichiers qui n'existent plus. */
+  async missingFiles(paths: string[]): Promise<string[]> {
+    if (isTauri) return invoke<string[]>("missing_files", { paths });
+    return paths.filter((p) => p.includes("Cyberpunk"));
   },
   async setAutostart(enabled: boolean): Promise<boolean> {
     if (isTauri) return invoke<boolean>("set_autostart", { enabled });

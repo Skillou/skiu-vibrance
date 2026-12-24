@@ -96,4 +96,6 @@ export interface AppState {
   runtime: Runtime;
   autostart: boolean;
   version: string;
+  /** Liste d'origine des exclusions du mode « plein écran = jeu ». */
+  defaultExclusions: string[];
 }

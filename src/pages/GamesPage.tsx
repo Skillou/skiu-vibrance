@@ -1,10 +1,12 @@
-import { Eye, EyeOff, Folder, FolderOpen, FolderPlus, Gamepad2, Pencil, Plus, ScanSearch, Search, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Eye, EyeOff, Folder, FolderOpen, FolderPlus, Gamepad2, Pencil, Plus, ScanSearch, Trash2, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { AppIcon } from "../components/AppIcon";
 import { Slider } from "../components/Slider";
 import { Switch } from "../components/Switch";
+import { WindowPicker } from "../components/WindowPicker";
 import { uid } from "../lib/uid";
+import { useMissingFiles } from "../lib/useMissingFiles";
 import { ANY_EXE, type Game, type GpuInfo, type Patch, type Runtime, type Settings, type Toast, type WindowInfo } from "../types";
 
 interface Props {
@@ -32,6 +34,12 @@ const parentDir = (path: string) => {
   const i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
   return i > 0 ? path.slice(0, i) : null;
 };
+
+const folderKey = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+
+/** Même règle de détection : même programme, même titre et même dossier. */
+const sameRule = (a: Game, b: Game) =>
+  sameExe(a.exe, b.exe) && (a.title ?? "").toLowerCase() === (b.title ?? "").toLowerCase() && folderKey(a.folder ?? "") === folderKey(b.folder ?? "");
 
 const lastSegment = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -181,21 +189,9 @@ function RulesPanel({ game, update, toast }: { game: Game; update: (p: Partial<G
 
 export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Props) {
   const [adding, setAdding] = useState(false);
-  const [wins, setWins] = useState<WindowInfo[] | null>(null);
-  const [query, setQuery] = useState("");
   const [rulesOpen, setRulesOpen] = useState<string | null>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!adding) return;
-    setWins(null);
-    setQuery("");
-    api.listWindows().then(setWins).catch(() => setWins([]));
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setAdding(false);
-    window.addEventListener("keydown", onKey);
-    requestAnimationFrame(() => searchRef.current?.focus());
-    return () => window.removeEventListener("keydown", onKey);
-  }, [adding]);
+  const closePicker = useCallback(() => setAdding(false), []);
+  const missing = useMissingFiles(settings.games.flatMap((g) => (g.path && g.exe !== ANY_EXE ? [g.path] : [])));
 
   const update = (id: string, p: Partial<Game>) => patch((s) => ({ games: s.games.map((g) => (g.id === id ? { ...g, ...p } : g)) }));
 
@@ -235,6 +231,24 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
     }
   };
 
+  /** Nouvel emplacement d'un jeu déplacé : sa règle de dossier suit si elle ne le contient plus. */
+  const relocate = async (g: Game) => {
+    try {
+      const p = await api.pickExe();
+      if (!p) return;
+      const inFolder = !g.folder || folderKey(p.path).startsWith(`${folderKey(g.folder)}\\`);
+      const moved: Game = { ...g, exe: p.exe, path: p.path, folder: inFolder ? g.folder : parentDir(p.path) };
+      if (settings.games.some((x) => x.id !== g.id && sameRule(x, moved))) {
+        toast("Ce jeu est déjà dans la liste");
+        return;
+      }
+      update(g.id, { exe: moved.exe, path: moved.path, folder: moved.folder });
+      toast(`Nouvel emplacement enregistré pour ${g.name}`);
+    } catch {
+      toast("Impossible d'ouvrir le sélecteur de fichiers");
+    }
+  };
+
   const addFolder = async () => {
     try {
       const folder = await api.pickFolder();
@@ -254,11 +268,6 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
   };
 
   const known = new Set(settings.games.filter(plain).map((g) => g.exe.toLowerCase()));
-  const q = query.trim().toLowerCase();
-  const candidates = (wins ?? []).filter(
-    (w) => !known.has(w.exe.toLowerCase()) && (!q || w.exe.toLowerCase().includes(q) || w.title.toLowerCase().includes(q)),
-  );
-
   return (
     <div className="page">
       <div className="page-head">
@@ -289,6 +298,7 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
             const value = g.percent ?? settings.gameDefault;
             const open = rulesOpen === g.id;
             const ruled = !!(g.title || g.folder);
+            const lost = !active && !!g.path && g.exe !== ANY_EXE && missing.has(g.path);
             return (
               <article key={g.id} className={`glass game${active || previewing ? " active" : ""}${g.enabled ? "" : " off"}${open ? " open" : ""}`}>
                 {g.exe === ANY_EXE ? (
@@ -305,6 +315,14 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
                     {previewing && <span className="live-badge">Aperçu</span>}
                   </div>
                   <code title={g.path ?? ruleText(g)}>{ruleText(g)}</code>
+                  {lost && (
+                    <div className="game-lost" title={`Introuvable : ${g.path}`}>
+                      <TriangleAlert size={12} /> Fichier introuvable
+                      <button className="link" onClick={() => relocate(g)} aria-label={`Choisir le nouvel emplacement de ${g.name}`}>
+                        Localiser…
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="game-slider">
                   <Slider
@@ -358,55 +376,24 @@ export function GamesPage({ settings, gpu, runtime, patch, preview, toast }: Pro
       )}
 
       {adding && (
-        <div className="scrim" onMouseDown={() => setAdding(false)}>
-          <div className="glass sheet" role="dialog" aria-modal="true" aria-label="Ajouter un jeu" onMouseDown={(e) => e.stopPropagation()}>
-            <header>
-              <div>
-                <h3>Ajouter un jeu</h3>
-                <p>Lance ton jeu, puis choisis-le dans la liste des fenêtres ouvertes.</p>
-              </div>
-              <button className="round ghost" onClick={() => setAdding(false)} aria-label="Fermer">
-                <X size={16} />
-              </button>
-            </header>
-            <label className="search">
-              <Search size={15} />
-              <input
-                ref={searchRef}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filtrer par nom ou par .exe"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && candidates.length === 1) add(displayName(candidates[0]), candidates[0].exe, candidates[0].path);
-                }}
-              />
-            </label>
-            <div className="sheet-list">
-              {wins === null && <div className="sheet-empty">Recherche des fenêtres…</div>}
-              {wins !== null && candidates.length === 0 && (
-                <div className="sheet-empty">{q ? "Aucune fenêtre ne correspond." : "Aucune fenêtre disponible. Utilise « Parcourir »."}</div>
-              )}
-              {candidates.map((w) => (
-                <button key={w.exe} className="sheet-row" onClick={() => add(displayName(w), w.exe, w.path)}>
-                  <AppIcon path={w.path} name={w.exe} small />
-                  <span className="sheet-row-text">
-                    <strong>{w.title || w.exe}</strong>
-                    <code>{w.exe}</code>
-                  </span>
-                  <Plus size={16} />
-                </button>
-              ))}
-            </div>
-            <footer>
+        <WindowPicker
+          title="Ajouter un jeu"
+          hint="Lance ton jeu, puis choisis-le dans la liste des fenêtres ouvertes."
+          empty="Aucune fenêtre disponible. Lance ton jeu puis actualise, ou utilise « Parcourir »."
+          hidden={known}
+          onPick={(w) => add(displayName(w), w.exe, w.path)}
+          onClose={closePicker}
+          footer={
+            <>
               <button className="btn" onClick={addFolder} title="Tous les programmes d'un dossier (ex. ta bibliothèque Steam)">
                 <FolderPlus size={16} /> Ajouter un dossier…
               </button>
               <button className="btn" onClick={browse}>
                 <FolderOpen size={16} /> Parcourir un .exe…
               </button>
-            </footer>
-          </div>
-        </div>
+            </>
+          }
+        />
       )}
     </div>
   );

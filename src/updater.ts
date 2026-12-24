@@ -55,7 +55,7 @@ export function useUpdater(auto: boolean) {
     try {
       if (!isTauri) {
         await sleep(700);
-        setState({ status: "available", version: "99.0.0", date: new Date().toISOString(), notes: "- Exemple de nouveauté (mode démo)\n- Exemple de correction", progress: null, lastCheck: new Date() });
+        setState({ status: "available", version: "99.0.0", date: new Date().toISOString(), notes: "Version de **démonstration**.\n\n- **Exemple** de nouveauté (mode démo)\n- Exemple de correction, avec <b>du HTML</b>\n  sur deux lignes", progress: null, lastCheck: new Date() });
         return true;
       }
       const update = await check({ timeout: 20000 });

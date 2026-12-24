@@ -1,6 +1,7 @@
 import { Download, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Updater } from "../updater";
+import { ReleaseNotes } from "./ReleaseNotes";
 
 /** Annonce d'une nouvelle version : l'utilisateur installe tout de suite ou remet à plus tard. */
 export function UpdateDialog({ current, updater }: { current: string; updater: Updater }) {
@@ -30,12 +31,7 @@ export function UpdateDialog({ current, updater }: { current: string; updater: U
           Skiu Vibrance {u.version} est prête. Tu utilises la version {current}.
         </p>
 
-        {u.notes && (
-          <div className="release-notes">
-            <span className="eyebrow">Nouveautés</span>
-            <p>{u.notes}</p>
-          </div>
-        )}
+        {u.notes && <ReleaseNotes title="Nouveautés" notes={u.notes} />}
 
         {working && (
           <>

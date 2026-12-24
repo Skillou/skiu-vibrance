@@ -17,7 +17,7 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
   d'installation, ou **dossier entier** (tous les programmes d'une bibliothèque Steam, par exemple).
   La règle la plus précise l'emporte ; une règle désactivée bloque aussi les autres.
 - Mode **« plein écran = jeu »** : toute application en plein écran reçoit le niveau Jeu, sauf les
-  exclusions (navigateurs et lecteurs vidéo par défaut). Depuis l'écran principal, un clic l'ajoute
+  exclusions (navigateurs et lecteurs vidéo par défaut, à compléter depuis la liste des fenêtres ouvertes). Depuis l'écran principal, un clic l'ajoute
   à la liste ou l'exclut.
 - **Reconnexion du pilote** : si le pilote NVIDIA ne répond pas au démarrage (lancement avec Windows)
   ou après sa mise à jour, l'application retente seule (5 s, puis délai doublé jusqu'à 2 min),
@@ -31,7 +31,7 @@ saturées en jeu, niveau normal sur le bureau. Inspiré de vibranceGUI, réécri
   avec Windows, restauration du niveau Bureau à la fermeture, y compris à la déconnexion ou à l'arrêt
   de Windows et avant l'installation d'une mise à jour.
 - **Journal et diagnostic** : `skiu-vibrance.log` (jeux détectés, erreurs du pilote, rechargements),
-  bouton « Copier le diagnostic » à joindre à une demande d'aide, et « Ouvrir les journaux ».
+  bouton « Copier le diagnostic » à joindre à une demande d'aide (sans ton nom d'utilisateur Windows), et « Ouvrir les journaux ».
 - **Mises à jour automatiques** : vérification au démarrage puis toutes les 6 h. Une fenêtre annonce la
   nouvelle version et ses nouveautés : « Mettre à jour » l'installe et relance l'application,
   « Plus tard » la repropose au prochain démarrage. Si l'application est réduite dans la zone de
@@ -47,7 +47,7 @@ Raccourcis : `Ctrl+1/2/3` pour changer d'onglet, flèches / `PgUp` / `PgDn` / `M
 
 ## Prérequis (une seule fois)
 1. **Node.js LTS** — https://nodejs.org
-2. **Rust** (1.82 ou plus récent) — https://rustup.rs
+2. **Rust** — https://rustup.rs (la version fixée dans `rust-toolchain.toml` s'installe toute seule)
 3. **Visual Studio Build Tools** avec « Développement Desktop en C++ ».
 4. WebView2 (déjà présent sur Windows 10/11 à jour).
 

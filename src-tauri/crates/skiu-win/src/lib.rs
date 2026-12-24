@@ -10,6 +10,8 @@
 use skiu_core::{Dvc, Fg, GpuInfo, Sys, WindowInfo};
 
 #[cfg(any(windows, skiu_typecheck))]
+mod clock;
+#[cfg(any(windows, skiu_typecheck))]
 mod foreground;
 #[cfg(any(windows, skiu_typecheck))]
 mod icon;
@@ -84,9 +86,31 @@ pub fn load_dvc() -> Box<dyn Dvc> {
     }
 }
 
-/// Appelle `f` quand Windows ferme la session (deconnexion, redemarrage, arret) :
-/// dans ce cas, la fermeture normale de l'application n'a pas toujours lieu.
-pub fn on_session_end(f: impl Fn() + Send + Sync + 'static) {
+/// Raison pour laquelle Windows demande a l'application de se fermer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    /// Deconnexion, redemarrage ou arret.
+    Session,
+    /// Un installateur doit remplacer les fichiers de l'application.
+    Installer,
+}
+
+/// Decalage actuel entre l'heure locale et l'heure UTC, en minutes.
+pub fn utc_offset_minutes() -> i32 {
+    #[cfg(any(windows, skiu_typecheck))]
+    {
+        clock::utc_offset_minutes()
+    }
+    #[cfg(not(any(windows, skiu_typecheck)))]
+    {
+        0
+    }
+}
+
+/// Appelle `f` quand Windows ferme la session (deconnexion, redemarrage, arret) ou
+/// qu'un installateur demande la fermeture de l'application : dans ces cas, la
+/// fermeture normale de l'application n'a pas toujours lieu.
+pub fn on_session_end(f: impl Fn(EndReason) + Send + Sync + 'static) {
     #[cfg(any(windows, skiu_typecheck))]
     session::watch(f);
     #[cfg(not(any(windows, skiu_typecheck)))]
@@ -189,6 +213,14 @@ mod tests {
             encode_png(2, 2, &[0; 3]).is_none(),
             "taille incoherente refusee"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn utc_offset_is_a_real_time_zone() {
+        let offset = utc_offset_minutes();
+        assert!((-12 * 60..=14 * 60).contains(&offset), "{offset}");
+        assert_eq!(offset % 15, 0);
     }
 
     #[cfg(windows)]

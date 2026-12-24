@@ -5,6 +5,7 @@
 
 mod engine;
 mod model;
+mod privacy;
 mod store;
 mod traits;
 
@@ -13,5 +14,6 @@ pub use engine::{
     SAVE_RETRY,
 };
 pub use model::*;
+pub use privacy::mask_home;
 pub use store::{load_settings, save_settings};
 pub use traits::{Dvc, Sys};

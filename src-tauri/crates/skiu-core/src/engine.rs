@@ -469,8 +469,15 @@ impl Engine {
             if !entry.enabled {
                 return None;
             }
-            // Jeu ajoute sans chemin : on retient celui du processus (sert a afficher son icone).
-            let learned = !entry.any_exe() && entry.path.is_none() && fg.path.is_some();
+            // Jeu ajoute sans chemin, ou deplace depuis (certains dossiers changent a chaque
+            // mise a jour) : on retient celui du processus, qui sert a afficher son icone.
+            let learned = !entry.any_exe()
+                && fg.path.as_ref().is_some_and(|p| {
+                    !entry
+                        .path
+                        .as_ref()
+                        .is_some_and(|old| old.eq_ignore_ascii_case(p))
+                });
             if learned {
                 entry.path = fg.path.clone();
             }
@@ -1139,6 +1146,25 @@ mod tests {
         assert_eq!(
             e.settings().games[0].path.as_deref(),
             Some(r"D:\Steam\cs2.exe")
+        );
+    }
+
+    #[test]
+    fn follows_a_game_that_moved() {
+        let (mut e, log) = setup(vec![game("cs2.exe", None)]);
+        let t = Instant::now();
+        set_fg(&log, window("cs2.exe", r"D:\Steam\cs2.exe", "", false));
+        e.tick(t);
+        assert!(e.take_engine_changes());
+        set_fg(&log, window("cs2.exe", r"d:\steam\CS2.exe", "", false));
+        e.tick(t);
+        assert!(!e.take_engine_changes(), "meme fichier, casse differente");
+        set_fg(&log, window("cs2.exe", r"E:\Jeux\cs2.exe", "", false));
+        e.tick(t);
+        assert!(e.take_engine_changes());
+        assert_eq!(
+            e.settings().games[0].path.as_deref(),
+            Some(r"E:\Jeux\cs2.exe")
         );
     }
 
