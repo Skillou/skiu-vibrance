@@ -6,6 +6,8 @@ l'application quand elle propose la mise à jour : phrases courtes, écrites pou
 
 ## [À venir]
 
+## [0.8.1] - 2026-12-24
+
 - Un jeu déplacé ou désinstallé est signalé dans la liste, et tu peux indiquer son nouvel emplacement.
 - Un bouton actualise la liste des fenêtres ouvertes pendant l'ajout d'un jeu.
 - Les programmes à exclure du mode « plein écran = jeu » se choisissent parmi les fenêtres ouvertes.

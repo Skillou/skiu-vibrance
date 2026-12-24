@@ -3444,7 +3444,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skiu-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3452,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "skiu-vibrance"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "skiu-win"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "png",
  "skiu-core",
